@@ -41,6 +41,7 @@ class ServerState {
     std::atomic<int>    mic_volume_live{100}; // 1-4000 (percent), read by capture thread
 
     std::int64_t continue_conversation_delay_ns = 500'000'000LL;
+    int wake_pre_roll_ms = 200;
 
     // Runtime side effects are supplied by the application, never discovered
     // through concrete service pointers. Invoked on the main loop only.

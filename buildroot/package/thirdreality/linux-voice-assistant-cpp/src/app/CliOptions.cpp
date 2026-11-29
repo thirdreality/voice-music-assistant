@@ -20,6 +20,8 @@ void PrintUsage(const char* argv0) {
         "                           (default: /data/conf/sound.json)\n"
         "  --wakeword-type <type>   micro|open (default: micro); selects model directory\n"
         "  --wakeword-models <ids>  Comma-separated model IDs (default: okay_nabu)\n"
+        "  --wake-pre-roll-ms <ms>  HA audio before wake detection, 0-2000\n"
+        "                           (default: 200; longer includes the wake phrase)\n"
         "  --audio-device <dev>     PulseAudio device name\n"
         "  --capture-backend <b>    Capture backend: alsa|pulse (default: alsa)\n"
         "                           alsa enables hardware-loopback AEC.\n"
@@ -73,6 +75,7 @@ bool ParseCli(int argc, char** argv, CliOptions& out) {
         {"audio-device", required_argument, nullptr, 'a'},
         {"wakeword-type", required_argument, nullptr, 'w'},
         {"wakeword-models", required_argument, nullptr, 'm'},
+        {"wake-pre-roll-ms", required_argument, nullptr, 'P'},
         {"capture-backend", required_argument, nullptr, 'B'},
         {"capture-alsa-device", required_argument, nullptr, 'A'},
         {"capture-mic-channel", required_argument, nullptr, 'M'},
@@ -115,6 +118,17 @@ bool ParseCli(int argc, char** argv, CliOptions& out) {
             case 'm':
                 out.wakeword_models = optarg;
                 break;
+            case 'P': {
+                char* end = nullptr;
+                errno = 0;
+                const long v = std::strtol(optarg, &end, 10);
+                if (errno == ERANGE || end == optarg || *end != '\0' || v < 0 || v > 2000) {
+                    std::fprintf(stderr, "Invalid --wake-pre-roll-ms: %s\n", optarg);
+                    return false;
+                }
+                out.wake_pre_roll_ms = static_cast<int>(v);
+                break;
+            }
             case 'B':
                 out.capture_backend = optarg;
                 break;

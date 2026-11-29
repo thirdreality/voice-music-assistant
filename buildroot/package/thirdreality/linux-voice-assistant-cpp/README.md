@@ -84,6 +84,55 @@ sendspin-cpp is linked statically. After changing the `sendspin-cpp`
 package, rebuild it and then this package; Buildroot does not rebuild
 dependents on its own.
 
+## Wake-to-stream audio
+
+For the Home Assistant speech backend, a wake detection starts the HA pipeline
+and sends microphone audio immediately, before loading the wake chime. The
+chime's playback and drain timer no longer gate streaming. Microphone capture
+continues throughout the transition; hardware-loopback AEC on the default ALSA
+backend processes speaker output while the chime plays.
+
+While connected and unmuted, the satellite keeps the last two seconds of unread
+16 kHz, 16-bit mono PCM. The consumer trims older samples every 50 ms. The queue
+has four seconds of nominal capacity (rounded to 65,536 samples / 128 KiB) to
+leave capture headroom between ticks. It remains a single-producer,
+single-consumer queue: capture never overwrites samples being read. A main loop
+stall that exhausts that headroom can still cause a logged capture overrun.
+
+Each detection records the capture write position before posting to the main
+loop. Streaming begins up to `--wake-pre-roll-ms` before that position and keeps
+all queued audio after it, even if handling the event is delayed. The default
+is 200 ms; values from 0 to 2000 are accepted. Zero still preserves audio
+captured between detection and event handling. This is a capture-position
+marker, not the model's exact acoustic wake-word end; tune the lead-in if a
+model detects late. The existing HA API treats the prefix as command audio,
+so a long prefix can transcribe the wake phrase. This does not implement
+ESPHome's newer server-side wake-word verification protocol.
+
+Mute and disconnect clear retained history. Continued conversation starts with
+fresh audio after its configured settle delay. The separate on-device STT
+backend retains its existing chime-before-listening behavior.
+
+With `--debug`, `lva.log` reports retained samples, elapsed time from detection
+to the HA start request, and elapsed time to the first audio message sent.
+These measure device-side handoff, not HA's speech-recognition latency.
+
+Host regression tests (no firmware SDK or audio hardware required):
+
+```bash
+cmake -S buildroot/package/thirdreality/linux-voice-assistant-cpp/tests -B /tmp/lva-wake-tests
+cmake --build /tmp/lva-wake-tests
+ctest --test-dir /tmp/lva-wake-tests --output-on-failure
+```
+
+On a device, enable debug logging and speak a command immediately after the wake
+phrase, including during the chime. Check that the start/first-audio logs precede
+the player's end-of-file/drain completion and that HA hears the first command
+word. Repeat while music plays, after mute/unmute, and after reconnecting HA.
+Test continued conversation and an immediate HA error/stop as well. Chime echo
+and model detection latency need hardware validation, particularly with the
+PulseAudio fallback or hardware AEC disabled.
+
 ## Runtime invocation
 
 Launched by `S99ha-speaker`:
@@ -102,6 +151,7 @@ All options:
 --audio-device <dev>       PulseAudio device (default: system default)
 --wakeword-type <type>     "micro" or "open" (default: micro)
 --wakeword-models <ids>    Comma-separated model IDs (default: okay_nabu)
+--wake-pre-roll-ms <ms>    HA audio before detection, 0-2000 (default: 200)
 --capture-backend <b>      Capture backend: alsa|pulse (default: alsa)
 --capture-alsa-device <d>  ALSA capture device (default: hw:0,4)
 --capture-mic-channel <n>  0-based mic channel in ALSA stream (default: 0)

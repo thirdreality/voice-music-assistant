@@ -76,7 +76,9 @@ bool Application::SetupAudio() {
     // Shadow detector input: WebRTC linear-AEC output.
     linear_wake_ring = std::make_unique<lva::audio::PcmRingBuffer>(16'000 * 2);
 
-    satellite_ring = std::make_unique<lva::audio::PcmRingBuffer>(16'000 * 2);
+    // Two seconds of rolling history plus headroom for capture while the
+    // main loop handles a detection or catches up on streaming.
+    satellite_ring = std::make_unique<lva::audio::PcmRingBuffer>(16'000 * 4);
 
     PrepareSpeechModel();
 
