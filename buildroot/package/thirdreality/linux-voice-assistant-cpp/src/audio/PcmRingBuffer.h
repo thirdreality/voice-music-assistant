@@ -25,6 +25,21 @@ class PcmRingBuffer {
 
     std::size_t Read(std::int16_t* dst, std::size_t n);
 
+    // Monotonic sample position (with unsigned wraparound). A detector may
+    // snapshot this from another thread to mark the capture position at wake.
+    std::size_t WritePosition() const noexcept;
+
+    // Consumer-only: retain the newest n unread samples without copying.
+    // Leave producer headroom when using this to maintain rolling history.
+    void KeepLatest(std::size_t n) noexcept;
+
+    // Consumer-only: start at up to pre_roll samples before a previously
+    // observed write position. Preserve ALL samples written since detection.
+    // Never rewind past data already consumed/cleared. Returns retained count.
+    std::size_t KeepFrom(std::size_t position, std::size_t pre_roll) noexcept;
+
+    // Only when the producer and consumer are stopped. Use KeepLatest(0)
+    // to discard queued audio while capture is running.
     void Reset() noexcept;
 
    private:
