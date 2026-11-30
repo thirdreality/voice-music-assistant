@@ -82,7 +82,7 @@ message(STATUS "Found libpulse ${PULSE_VERSION} via pkg-config")
 
 # Static, staging only. Its Cflags carry the role defines that the public
 # headers depend on.
-pkg_check_modules(SENDSPIN REQUIRED IMPORTED_TARGET sendspin-cpp)
+pkg_check_modules(SENDSPIN REQUIRED IMPORTED_TARGET sendspin-cpp>=0.10.0)
 message(STATUS "Found sendspin-cpp ${SENDSPIN_VERSION} via pkg-config")
 
 find_package(Threads REQUIRED)
