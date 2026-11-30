@@ -113,26 +113,6 @@ Mute and disconnect clear retained history. Continued conversation starts with
 fresh audio after its configured settle delay. The separate on-device STT
 backend retains its existing chime-before-listening behavior.
 
-With `--debug`, `lva.log` reports retained samples, elapsed time from detection
-to the HA start request, and elapsed time to the first audio message sent.
-These measure device-side handoff, not HA's speech-recognition latency.
-
-Host regression tests (no firmware SDK or audio hardware required):
-
-```bash
-cmake -S buildroot/package/thirdreality/linux-voice-assistant-cpp/tests -B /tmp/lva-wake-tests
-cmake --build /tmp/lva-wake-tests
-ctest --test-dir /tmp/lva-wake-tests --output-on-failure
-```
-
-On a device, enable debug logging and speak a command immediately after the wake
-phrase, including during the chime. Check that the start/first-audio logs precede
-the player's end-of-file/drain completion and that HA hears the first command
-word. Repeat while music plays, after mute/unmute, and after reconnecting HA.
-Test continued conversation and an immediate HA error/stop as well. Chime echo
-and model detection latency need hardware validation, particularly with the
-PulseAudio fallback or hardware AEC disabled.
-
 ## Runtime invocation
 
 Launched by `S99ha-speaker`:
