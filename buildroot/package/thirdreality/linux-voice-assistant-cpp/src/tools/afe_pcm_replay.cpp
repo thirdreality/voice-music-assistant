@@ -24,6 +24,7 @@ namespace {
 
 using tr_afe::PcmFrame;
 constexpr std::size_t kChannels = 4;
+constexpr int kGainPlaybackHoldFrames = 30;
 
 int ParseInt(std::string_view text, int min, int max) {
     int value = 0;
@@ -38,7 +39,7 @@ void Usage() {
     std::cerr << "Usage: afe_pcm_replay [options] legacy|delay-sum|mvdr INPUT.pcm PREFIX\n"
                  "Input: 16000 Hz S16_LE, interleaved mic0,mic1,ref0,ref1\n"
                  "Options: --mic 0|1 --ref 2,3|2|3|none --config FILE\n"
-                 "         --gain-db N --noise 0..4 --volume-percent N --sendspin\n"
+                 "         --noise 0..4 --sendspin\n"
                  "Output: PREFIX.wake.pcm, PREFIX.speech.pcm, PREFIX.reference.pcm (mono)\n";
 }
 
@@ -53,16 +54,14 @@ int Run(int argc, char** argv) {
         {"mic", required_argument, nullptr, 'm'},
         {"ref", required_argument, nullptr, 'r'},
         {"config", required_argument, nullptr, 'c'},
-        {"gain-db", required_argument, nullptr, 'g'},
         {"noise", required_argument, nullptr, 'n'},
-        {"volume-percent", required_argument, nullptr, 'v'},
         {"sendspin", no_argument, nullptr, 's'},
         {"help", no_argument, nullptr, 'h'},
         {},
     };
 
     const lva::state::Preferences defaults;
-    tr_afe::SpeechLevels levels{defaults.mic_auto_gain, defaults.mic_noise_suppression, defaults.mic_volume};
+    int noise_level = defaults.mic_noise_suppression;
     std::array<int, 2> refs{2, 3};
     int mic = 0;
     bool sendspin = false;
@@ -73,9 +72,7 @@ int Run(int argc, char** argv) {
             case 'm': mic = ParseInt(optarg, 0, 1); break;
             case 'r': refs = lva::audio::ParseAfeReferences(optarg); break;
             case 'c': calibration = optarg; break;
-            case 'g': levels.gain_db = ParseInt(optarg, 0, 31); break;
-            case 'n': levels.noise_level = ParseInt(optarg, 0, 4); break;
-            case 'v': levels.volume_percent = ParseInt(optarg, 1, 4000); break;
+            case 'n': noise_level = ParseInt(optarg, 0, 4); break;
             case 's': sendspin = true; break;
             case 'h': Usage(); return EXIT_SUCCESS;
             default: Usage(); return EXIT_FAILURE;
@@ -112,14 +109,14 @@ int Run(int argc, char** argv) {
     std::unique_ptr<tr_afe::Frontend> frontend;
     std::unique_ptr<lva::audio::WebRtcProcessor> legacy;
     if (use_legacy) {
-        legacy = std::make_unique<lva::audio::WebRtcProcessor>(levels.gain_db, levels.noise_level,
-                                                              config.has_reference);
+        legacy = std::make_unique<lva::audio::WebRtcProcessor>(noise_level, config.has_reference);
     } else {
         frontend = std::make_unique<tr_afe::Frontend>(config);
     }
 
     std::array<std::int16_t, kChannels * tr_afe::kFrameSamples> frame;
     std::size_t frames = 0, playing = 0, spatial = 0, missed_deadline = 0;
+    int gain_playback_hold = 0;
     std::chrono::nanoseconds longest{0};
     while (input.read(reinterpret_cast<char*>(frame.data()), sizeof(frame))) {
         PcmFrame a, b, ref{};
@@ -137,25 +134,23 @@ int Run(int argc, char** argv) {
         tr_afe::Output output;
         const auto start = std::chrono::steady_clock::now();
         if (legacy) {
-            // Runtime gets these gates from player state. A PCM file has only
-            // the reference, so use its activity as a proxy.
-            output.playback_active = config.has_reference &&
-                                     absolute_sum >= config.reference_gate * int(a.size());
-            legacy->SetFarEndActive(output.playback_active && !sendspin);
-            legacy->SetExternalFarEndActive(output.playback_active && sendspin);
+            // Use render samples to drive the AEC and approximate continuous
+            // player state across brief dips between active render frames.
+            const bool render_active = config.has_reference &&
+                                       absolute_sum >= config.reference_gate * int(a.size());
+            if (render_active) gain_playback_hold = kGainPlaybackHoldFrames;
+            const bool hold_gain = gain_playback_hold > 0;
+            if (gain_playback_hold > 0) --gain_playback_hold;
+            legacy->SetFarEndActive(render_active && !sendspin);
+            legacy->SetExternalFarEndActive(render_active && sendspin);
             output.reference_mic = a;
-            auto reverse = ref;
-            if (config.has_reference && !legacy->ProcessReverse(reverse.data(), reverse.size())) {
-                throw std::runtime_error("legacy AEC render processing failed");
-            }
-            if (!legacy->Process(a.data(), a.size())) throw std::runtime_error("legacy capture processing failed");
-            output.wake = a;
-            if (config.has_reference) legacy->SuppressSendspinResidual(a.data(), ref.data(), a.size());
-            const float volume = levels.volume_percent / 100.f;
-            for (std::size_t i = 0; i < a.size(); ++i) {
-                output.speech[i] = std::clamp(std::lround(a[i] * volume), -32768L, 32767L);
-            }
-        } else if (!frontend->Process(a, b, ref, levels, output)) {
+            const auto render = config.has_reference ? rtc::ArrayView<const std::int16_t>(ref)
+                                                     : rtc::ArrayView<const std::int16_t>{};
+            const auto processed = legacy->ProcessCapture(a, output.wake, render, {}, hold_gain);
+            if (!processed.apm_ok) throw std::runtime_error("legacy capture processing failed");
+            output.playback_active = processed.playback_active;
+            output.speech = a;
+        } else if (!frontend->Process(a, b, ref, noise_level, output)) {
             throw std::runtime_error("dual-mic AFE processing failed");
         }
         const auto elapsed = std::chrono::steady_clock::now() - start;

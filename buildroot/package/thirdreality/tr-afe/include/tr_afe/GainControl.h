@@ -1,0 +1,50 @@
+#pragma once
+
+#include "tr_afe/Frontend.h"
+
+namespace tr_afe {
+
+// Automatic gain and peak limiting for one 16 kHz mono capture stream.
+// The wake detector and STT have different input levels. Both use the same
+// controller and keep their history on the capture thread.
+class GainControl {
+public:
+    enum class Target { kWake, kSpeech };
+
+    explicit GainControl(Target target) noexcept;
+    void Reset() noexcept;
+
+    // Apply to PCM in place, in 10 ms blocks. The return value is the gain
+    // at the end of the last block, including peak limiting.
+    float Process(std::int16_t* pcm, std::size_t count, bool playback_active) noexcept;
+    float Process(const std::array<float, kFrameSamples>& input, bool playback_active,
+                  PcmFrame& output) noexcept;
+
+private:
+    struct Profile {
+        float starting_gain;
+        float max_gain;
+        float speech_rms;
+        float idle_noise_rms;
+        float active_noise_rms;
+    };
+
+    float Update(float rms, float peak, bool playback_active) noexcept;
+    template <typename Sample>
+    void ProcessBlock(const Sample* input, std::size_t length, float input_scale,
+                      bool playback_active, std::int16_t* output) noexcept;
+
+    Profile profile_;
+    std::array<float, 8> noise_blocks_{};
+    std::size_t noise_index_ = 0;
+    unsigned noise_frames_ = 0;
+    unsigned onset_frames_ = 0;
+    unsigned hold_frames_ = 0;
+    float block_min_ = 1.f;
+    float noise_rms_ = 0.f;
+    float speech_rms_ = 0.f;
+    float gain_ = 1.f;
+    float applied_gain_ = 1.f;
+};
+
+}  // namespace tr_afe

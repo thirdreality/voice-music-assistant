@@ -29,7 +29,6 @@ void LoadAfeCalibration(const std::filesystem::path& path, tr_afe::Config& confi
     config.invert_secondary = json.value("invert_secondary", config.invert_secondary);
     config.reference_gate = json.value("reference_gate", config.reference_gate);
     config.stream_delay_ms = json.value("stream_delay_ms", config.stream_delay_ms);
-    config.wake_gain_db = json.value("wake_gain_db", config.wake_gain_db);
     if (!config.Valid()) throw std::invalid_argument("AFE calibration value out of range");
 }
 

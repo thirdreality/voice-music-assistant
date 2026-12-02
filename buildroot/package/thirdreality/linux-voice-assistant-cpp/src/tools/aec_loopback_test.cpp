@@ -597,7 +597,7 @@ int main(int argc, char** argv) {
 
         wav_out.Write(out.data(), kFrameSamples);
 
-        // Same gain as AudioCapture::PostFrame().
+        // Optional post-APM gain for the measurement.
         final_out = out;
         if (opts.mic_volume > 0 && opts.mic_volume != 100) {
             const float gain = static_cast<float>(opts.mic_volume) / 100.0f;

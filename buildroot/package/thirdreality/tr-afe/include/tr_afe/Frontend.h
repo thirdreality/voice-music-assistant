@@ -21,15 +21,7 @@ struct Config {
     float secondary_gain_db = 0.f;
     float secondary_delay_samples = 0.f;  // Positive delays the secondary microphone.
     bool invert_secondary = false;
-    float wake_gain_db = 0.f;
-
     bool Valid() const noexcept;
-};
-
-struct SpeechLevels {
-    int gain_db = 0;      // Existing microphone gain setting.
-    int noise_level = 0;  // 0 = off, 1..4 = WebRTC NS levels.
-    int volume_percent = 100;
 };
 
 struct Output {
@@ -38,6 +30,8 @@ struct Output {
     PcmFrame reference_mic{};  // Time-aligned B path for diagnostics.
     bool playback_active = false;
     bool spatial_active = false;
+    float wake_gain = 1.f;
+    float speech_gain = 1.f;
 };
 
 // A single capture thread owns the frontend. All PCM is 16 kHz, with
@@ -52,8 +46,9 @@ public:
 
     // Reset on a discontinuity or mute transition before passing new audio.
     bool Reset();
+    // noise_level is 0 for off, 1..4 for the WebRTC suppression levels.
     bool Process(const PcmFrame& primary, const PcmFrame& secondary, const PcmFrame& render,
-                 const SpeechLevels& levels, Output& output);
+                 int noise_level, Output& output);
 
 private:
     class Impl;

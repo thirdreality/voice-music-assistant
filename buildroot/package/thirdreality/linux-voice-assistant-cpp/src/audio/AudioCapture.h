@@ -57,19 +57,15 @@ class AudioCapture {
 
     void AddTap(PcmRingBuffer& ring);
 
-    // Post-APM mic, before residual suppression and mic gain.
+    // Primary wake stream, before speech residual suppression.
     void AddWakeTap(PcmRingBuffer& ring);
 
     // Linear-AEC output; only while AEC is active.
     void AddLinearWakeTap(PcmRingBuffer& ring);
 
     void SetProcessor(WebRtcProcessor* processor);
-    void SetAfeLevels(int gain, int noise);
+    void SetAfeNoiseLevel(int noise);
     void ResetAfeOnNextFrame();
-
-    void SetMicVolumeSource(const std::atomic<int>* vol) {
-        mic_volume_ptr_ = vol;
-    }
 
     void SetMicMuteSource(const std::atomic<bool>* muted) {
         mic_muted_ptr_ = muted;
@@ -91,9 +87,7 @@ class AudioCapture {
     void ThreadLoopPulse();
     void ThreadLoopAlsa();
 
-    void PostFrame(std::int16_t* mic, std::size_t n);
     void PublishSpeech(const std::int16_t* mic, std::size_t n);
-    tr_afe::SpeechLevels ReadAfeLevels() const;
 
     Options                  opts_;
     PcmRingBuffer&           ring_;
@@ -101,13 +95,12 @@ class AudioCapture {
     std::vector<PcmRingBuffer*> wake_taps_;
     std::vector<PcmRingBuffer*> linear_wake_taps_;
     WebRtcProcessor*         processor_ = nullptr;
+    std::unique_ptr<WebRtcProcessor> bypass_processor_;
     std::unique_ptr<tr_afe::Frontend> frontend_;
     std::unique_ptr<AfeTestCapture> test_capture_;
-    std::atomic<int> afe_gain_{0};
     std::atomic<int> afe_noise_{0};
     std::atomic<bool> afe_reset_requested_{false};
 
-    const std::atomic<int>*  mic_volume_ptr_ = nullptr;
     const std::atomic<bool>* mic_muted_ptr_ = nullptr;
 
     void*                    pa_handle_  = nullptr;

@@ -38,7 +38,6 @@ class ServerState {
     // Microphone input only; never a speaker/playback mute.
     std::atomic<bool>   mic_muted{false};
     std::atomic<double> volume{1.0};
-    std::atomic<int>    mic_volume_live{100}; // 1-4000 (percent), read by capture thread
 
     std::int64_t continue_conversation_delay_ns = 500'000'000LL;
 
@@ -50,7 +49,7 @@ class ServerState {
         std::function<void(bool)> mute_sound;
         std::function<void(int, double)> wake_sensitivity_changed;
         std::function<void(double)> stop_sensitivity_changed;
-        std::function<void(int, int)> mic_levels_changed;
+        std::function<void(int)> mic_noise_changed;
     };
     void SetPreferenceEffects(PreferenceEffects effects) { effects_ = std::move(effects); }
 
@@ -110,9 +109,7 @@ class ServerState {
     void PersistStopWordSensitivity(double value);
 
     // Each clamps to its valid range.
-    void PersistMicAutoGain(int value);
     void PersistMicNoiseSuppression(int value);
-    void PersistMicVolume(int value);
 
     // "ha" or "local".
     void PersistVoiceBackend(const std::string& backend);

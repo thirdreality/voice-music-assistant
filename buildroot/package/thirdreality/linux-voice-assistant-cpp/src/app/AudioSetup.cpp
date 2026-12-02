@@ -159,25 +159,23 @@ bool Application::SetupAudio() {
 
     // Set when a first-boot default is filled in, so sound.json is saved
     // once with every setting.
-    const bool mic_defaults_applied = state.preferences.mic_defaults_applied();
-    prefs_dirty = preferences_corrupt || mic_defaults_applied;
-    if (mic_defaults_applied) {
-        LVA_LOGI(kTag, "applied first-boot mic defaults: agc=%d, ns=%d, vol=%d",
-                 state.preferences.mic_auto_gain, state.preferences.mic_noise_suppression,
-                 state.preferences.mic_volume);
+    const bool mic_noise_default_applied = state.preferences.mic_noise_default_applied();
+    prefs_dirty = preferences_corrupt || mic_noise_default_applied;
+    if (mic_noise_default_applied) {
+        LVA_LOGI(kTag, "applied default mic noise level: %d",
+                 state.preferences.mic_noise_suppression);
     }
 
     const bool aec_enabled = use_alsa_backend && (cap_opts.ref_channels[0] >= 0);
     LVA_LOGI(kTag, "capture backend=%s afe=%s aec=%s", use_alsa_backend ? "alsa" : "pulse",
              cli.capture_afe.c_str(), aec_enabled ? "enabled" : "disabled");
 
-    audio_capture->SetAfeLevels(state.preferences.mic_auto_gain, state.preferences.mic_noise_suppression);
+    audio_capture->SetAfeNoiseLevel(state.preferences.mic_noise_suppression);
     if (!cap_opts.afe) {
         webrtc_processor = std::make_unique<lva::audio::WebRtcProcessor>(
-            state.preferences.mic_auto_gain, state.preferences.mic_noise_suppression, aec_enabled);
+            state.preferences.mic_noise_suppression, aec_enabled);
         audio_capture->SetProcessor(webrtc_processor.get());
     }
-    audio_capture->SetMicVolumeSource(&state.mic_volume_live);
     audio_capture->SetMicMuteSource(&state.mic_muted);
 
     if (!cli.stt_dump_dir.empty() && ::mkdir(cli.stt_dump_dir.c_str(), 0700) != 0) {

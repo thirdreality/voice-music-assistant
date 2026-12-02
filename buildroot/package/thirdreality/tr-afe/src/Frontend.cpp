@@ -1,6 +1,7 @@
 #include "tr_afe/Frontend.h"
 
 #include "Beamformer.h"
+#include "tr_afe/GainControl.h"
 
 #include <modules/audio_processing/include/audio_processing.h>
 
@@ -97,25 +98,6 @@ private:
     std::size_t position_ = 0;
 };
 
-class Limiter {
-public:
-    void Write(const FloatFrame& input, float gain, PcmFrame& output) {
-        float peak = 0.f;
-        for (const float value : input) peak = std::max(peak, std::abs(value));
-        const float limit = 0.95f / std::max(0.95f, gain * peak);
-        // Detect peaks before emitting the frame. Release gradually between frames.
-        const float start = std::min(scale_, limit);
-        scale_ = std::min(limit, start + 0.08f * (1.f - start));
-        for (std::size_t i = 0; i < input.size(); ++i) {
-            const float t = float(i + 1) / input.size();
-            output[i] = ToPcm(input[i] * gain * (start + t * (scale_ - start)));
-        }
-    }
-
-private:
-    float scale_ = 1.f;
-};
-
 }  // namespace
 
 bool Config::Valid() const noexcept {
@@ -123,8 +105,7 @@ bool Config::Valid() const noexcept {
            reference_gate >= 1 && reference_gate <= 32768 &&
            stream_delay_ms >= 0 && stream_delay_ms <= 500 &&
            std::abs(secondary_gain_db) <= 18.f &&
-           std::abs(secondary_delay_samples) <= 8.f &&
-           wake_gain_db >= 0.f && wake_gain_db <= 24.f;
+           std::abs(secondary_delay_samples) <= 8.f;
 }
 
 class Frontend::Impl {
@@ -134,8 +115,7 @@ public:
           spatial_(config.mode),
           primary_(1.f, std::max(0.f, -config.secondary_delay_samples)),
           secondary_(DbToLinear(config.secondary_gain_db) * (config.invert_secondary ? -1.f : 1.f),
-                     std::max(0.f, config.secondary_delay_samples)),
-          wake_gain_(DbToLinear(config.wake_gain_db)) {
+                     std::max(0.f, config.secondary_delay_samples)) {
         if (config_.has_reference) {
             aec_ = webrtc::AudioProcessingBuilder().Create();
             if (aec_) {
@@ -158,8 +138,8 @@ public:
         secondary_.Reset();
         primary_health_ = {};
         secondary_health_ = {};
-        wake_limiter_ = {};
-        speech_limiter_ = {};
+        wake_gain_.Reset();
+        speech_gain_.Reset();
         dry_history_.fill({});
         dry_pos_ = 0;
         hold_ = 0;
@@ -170,7 +150,7 @@ public:
     }
 
     bool Process(const PcmFrame& mic_a, const PcmFrame& mic_b, const PcmFrame& render,
-                 const SpeechLevels& levels, Output& output) {
+                 int noise_level, Output& output) {
         FloatFrame primary, secondary, beam, reference;
         const bool primary_ok = primary_health_.Update(mic_a, mic_b);
         const bool secondary_ok = secondary_health_.Update(mic_b, mic_a);
@@ -191,9 +171,9 @@ public:
         FloatFrame speech = beam;
         if (aec_ && !ApplyAec(beam, reference, render, output.playback_active, speech)) return false;
         for (std::size_t i = 0; i < kFrameSamples; ++i) output.reference_mic[i] = ToPcm(reference[i]);
-        wake_limiter_.Write(beam, wake_gain_, output.wake);
+        output.wake_gain = wake_gain_.Process(beam, output.playback_active, output.wake);
 
-        const int noise_level = std::clamp(levels.noise_level, 0, 4);
+        noise_level = std::clamp(noise_level, 0, 4);
         if (noise_level != noise_level_) {
             webrtc::AudioProcessing::Config cfg;
             cfg.noise_suppression.enabled = noise_level > 0;
@@ -209,9 +189,7 @@ public:
             float* dest[] = {speech.data()};
             if (noise_->ProcessStream(input, mono_, mono_, dest) != 0) return false;
         }
-        const float gain = DbToLinear(float(std::clamp(levels.gain_db, 0, 31))) *
-                           std::clamp(levels.volume_percent, 1, 4000) / 100.f;
-        speech_limiter_.Write(speech, gain, output.speech);
+        output.speech_gain = speech_gain_.Process(speech, output.playback_active, output.speech);
         return true;
     }
 
@@ -250,8 +228,8 @@ private:
     CalibratedMic primary_;
     CalibratedMic secondary_;
     MicHealth primary_health_, secondary_health_;
-    Limiter wake_limiter_, speech_limiter_;
-    float wake_gain_;
+    GainControl wake_gain_{GainControl::Target::kWake};
+    GainControl speech_gain_{GainControl::Target::kSpeech};
     webrtc::StreamConfig mono_{kSampleRate, 1};
     webrtc::StreamConfig stereo_{kSampleRate, 2};
     rtc::scoped_refptr<webrtc::AudioProcessing> aec_, noise_;
@@ -272,8 +250,8 @@ Frontend::~Frontend() = default;
 bool Frontend::Reset() { return impl_->Reset(); }
 
 bool Frontend::Process(const PcmFrame& primary, const PcmFrame& secondary, const PcmFrame& render,
-                       const SpeechLevels& levels, Output& output) {
-    return impl_->Process(primary, secondary, render, levels, output);
+                       int noise_level, Output& output) {
+    return impl_->Process(primary, secondary, render, noise_level, output);
 }
 
 }  // namespace tr_afe

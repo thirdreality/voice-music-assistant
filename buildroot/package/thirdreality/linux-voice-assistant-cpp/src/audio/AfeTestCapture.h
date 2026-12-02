@@ -38,15 +38,16 @@ public:
     void Begin();
     bool WantsFrame();
     void Append(const std::int16_t* raw, const std::int16_t* wake, const std::int16_t* speech,
-                const std::int16_t* secondary, const tr_afe::SpeechLevels& levels,
-                bool gap_before, int playback_active, int spatial_active);
+                const std::int16_t* secondary, int noise_level, float wake_gain,
+                float speech_gain, bool gap_before, int playback_active, int spatial_active);
     void Seal();
 
 private:
     struct Frame {
         std::array<std::int16_t, kChannels * tr_afe::kFrameSamples> raw;
         tr_afe::PcmFrame wake, speech, secondary;
-        tr_afe::SpeechLevels levels;
+        int noise_level;
+        float wake_gain, speech_gain;
         std::uint32_t elapsed_ms;
         bool gap_before;
         bool secondary_valid;

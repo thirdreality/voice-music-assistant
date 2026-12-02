@@ -73,8 +73,8 @@ bool AfeTestCapture::WantsFrame() {
 
 void AfeTestCapture::Append(const std::int16_t* raw, const std::int16_t* wake,
                            const std::int16_t* speech, const std::int16_t* secondary,
-                           const tr_afe::SpeechLevels& levels, bool gap_before,
-                           int playback_active, int spatial_active) {
+                           int noise_level, float wake_gain, float speech_gain,
+                           bool gap_before, int playback_active, int spatial_active) {
     if (!WantsFrame()) return;
 
     auto& frame = frames_[count_++];
@@ -87,7 +87,9 @@ void AfeTestCapture::Append(const std::int16_t* raw, const std::int16_t* wake,
     frame.gap_before = gap_before;
     frame.playback_active = playback_active;
     frame.spatial_active = spatial_active;
-    frame.levels = levels;
+    frame.noise_level = noise_level;
+    frame.wake_gain = wake_gain;
+    frame.speech_gain = speech_gain;
     frame.elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - started_).count();
 
@@ -116,7 +118,7 @@ void AfeTestCapture::WriteTake() const {
     auto secondary = open("secondary.pcm");
     auto timeline = open("frames.csv");
     timeline << "frame,elapsed_ms,gap_before,playback_active,spatial_active,secondary_valid,"
-                "gain_db,noise_level,volume_percent\n";
+                "noise_level,wake_gain,speech_gain\n";
     for (std::size_t i = 0; i < count_; ++i) {
         const auto& frame = frames_[i];
         WritePcm(raw, frame.raw);
@@ -125,8 +127,8 @@ void AfeTestCapture::WriteTake() const {
         WritePcm(secondary, frame.secondary);
         timeline << i << ',' << frame.elapsed_ms << ',' << frame.gap_before << ','
                  << frame.playback_active << ',' << frame.spatial_active << ','
-                 << frame.secondary_valid << ',' << frame.levels.gain_db << ','
-                 << frame.levels.noise_level << ',' << frame.levels.volume_percent << '\n';
+                 << frame.secondary_valid << ',' << frame.noise_level << ','
+                 << frame.wake_gain << ',' << frame.speech_gain << '\n';
     }
     raw.close();
     wake.close();
@@ -136,7 +138,8 @@ void AfeTestCapture::WriteTake() const {
 
     const auto& frontend = settings_.frontend;
     nlohmann::json manifest = {
-        {"schema", 1},
+        {"schema", 2},
+        {"gain_control", "automatic"},
         {"mode", !frontend ? "legacy" : frontend->mode == tr_afe::SpatialMode::kMvdr ? "mvdr" : "delay-sum"},
         {"device", settings_.device},
         {"format", "S16_LE"},
@@ -157,7 +160,6 @@ void AfeTestCapture::WriteTake() const {
             {"invert_secondary", frontend->invert_secondary},
             {"reference_gate", frontend->reference_gate},
             {"stream_delay_ms", frontend->stream_delay_ms},
-            {"wake_gain_db", frontend->wake_gain_db},
         };
     }
     auto file = open("manifest.json.tmp");

@@ -1,4 +1,5 @@
 #include "tr_afe/Frontend.h"
+#include "tr_afe/GainControl.h"
 
 #include <cmath>
 #include <cstdlib>
@@ -19,6 +20,12 @@ double Energy(const PcmFrame& frame) {
     return energy;
 }
 
+double Correlation(const PcmFrame& a, const PcmFrame& b) {
+    double product = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) product += double(a[i]) * b[i];
+    return product / std::sqrt(Energy(a) * Energy(b));
+}
+
 void TestDelaySumAndReset() {
     Config config;
     config.mode = SpatialMode::kDelaySum;
@@ -26,23 +33,25 @@ void TestDelaySumAndReset() {
     Frontend afe(config);
     Output output;
     PcmFrame primary{}, secondary{}, silence{};
-    SpeechLevels levels{20, 0, 1600};
     for (unsigned i = 0; i < primary.size(); ++i) {
         primary[i] = std::lround(4000 * std::sin(0.2 * i));
         secondary[i] = primary[i];
     }
 
-    for (int i = 0; i < 8; ++i) Check(afe.Process(primary, secondary, silence, levels, output), "delay-sum frame");
-    Check(output.spatial_active && output.wake == output.reference_mic, "identical microphone sum");
+    for (int i = 0; i < 8; ++i) Check(afe.Process(primary, secondary, silence, 0, output), "delay-sum frame");
+    Check(output.spatial_active && Correlation(output.wake, output.reference_mic) > 0.99,
+          "identical microphone sum");
     for (const auto sample : output.speech) Check(std::abs(int(sample)) <= 31130, "output peak limiter");
 
-    for (int i = 0; i < 8; ++i) Check(afe.Process(primary, silence, silence, levels, output), "missing secondary frame");
-    Check(!output.spatial_active && output.wake == output.reference_mic, "secondary failure fallback");
-    for (int i = 0; i < 8; ++i) Check(afe.Process(silence, secondary, silence, levels, output), "missing primary frame");
-    Check(!output.spatial_active && Energy(output.wake) > 0.5 * Energy(secondary), "primary failure fallback");
+    for (int i = 0; i < 8; ++i) Check(afe.Process(primary, silence, silence, 0, output), "missing secondary frame");
+    Check(!output.spatial_active && Correlation(output.wake, output.reference_mic) > 0.99,
+          "secondary failure fallback");
+    for (int i = 0; i < 8; ++i) Check(afe.Process(silence, secondary, silence, 0, output), "missing primary frame");
+    Check(!output.spatial_active && Correlation(output.wake, output.reference_mic) > 0.99,
+          "primary failure fallback");
 
     Check(afe.Reset(), "reset");
-    Check(afe.Process(silence, silence, silence, levels, output), "zero input after reset");
+    Check(afe.Process(silence, silence, silence, 0, output), "zero input after reset");
     Check(output.wake == silence && output.speech == silence, "reset leaked old capture");
 }
 
@@ -101,7 +110,7 @@ void TestAecDryAlignment() {
     for (int i = 0; i < delay; ++i) {
         Check(output.wake[i] == 0 && output.speech[i] == 0, "dry and wet are misaligned");
     }
-    Check(output.wake[delay] > 3000 && output.speech[delay] > 3000, "AEC framing changed the alignment");
+    Check(output.wake[delay] > 0 && output.speech[delay] > 0, "AEC framing changed the alignment");
 }
 
 void TestEchoRejection() {
@@ -131,6 +140,43 @@ void TestEchoRejection() {
     std::cout << "synthetic echo reduction: " << 10.0 * std::log10(input_energy / output_energy) << " dB\n";
 }
 
+PcmFrame Tone(int amplitude) {
+    PcmFrame frame;
+    for (std::size_t i = 0; i < frame.size(); ++i) {
+        frame[i] = std::lround(amplitude * std::sin(0.157079633 * i));
+    }
+    return frame;
+}
+
+void TestAutomaticGain() {
+    GainControl gain(GainControl::Target::kSpeech);
+    const auto process = [&](int amplitude, int frames, bool playback = false) {
+        PcmFrame frame;
+        for (int i = 0; i < frames; ++i) {
+            frame = Tone(amplitude);
+            gain.Process(frame.data(), frame.size(), playback);
+        }
+        return std::sqrt(Energy(frame) / frame.size());
+    };
+
+    process(0, 40);
+    const double quiet = process(24, 18);
+    const double near = process(4000, 18);
+    Check(quiet > 650 && quiet < 1000 && near > 650 && near < 1000,
+          "soft and close speech should both approach the speech target");
+    Check(process(100, 150) < 34, "steady noise exceeded the -60 dBFS idle ceiling");
+
+    gain.Reset();
+    process(0, 120);
+    const double before = process(12, 1, true);
+    PcmFrame transient{};
+    transient[0] = 28000;
+    gain.Process(transient.data(), transient.size(), true);
+    Check(transient[0] > 30000 && transient[0] <= 31130, "PCM peak limiter");
+    const double after = process(12, 15, true);
+    Check(after > 0.9 * before && after <= 1.01 * before, "playback transient changed the idle gain");
+}
+
 }  // namespace
 
 int main() {
@@ -139,6 +185,7 @@ int main() {
         TestMvdrAndPlaybackHold();
         TestAecDryAlignment();
         TestEchoRejection();
+        TestAutomaticGain();
         return EXIT_SUCCESS;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

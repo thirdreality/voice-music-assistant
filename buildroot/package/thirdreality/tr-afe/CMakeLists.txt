@@ -5,7 +5,7 @@ include(GNUInstallDirs)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(WEBRTC_APM REQUIRED IMPORTED_TARGET webrtc-audio-processing-1)
 
-add_library(tr_afe STATIC src/Frontend.cpp src/Beamformer.cpp)
+add_library(tr_afe STATIC src/Frontend.cpp src/Beamformer.cpp src/GainControl.cpp)
 target_compile_features(tr_afe PUBLIC cxx_std_17)
 target_compile_options(tr_afe PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(tr_afe PUBLIC include)
