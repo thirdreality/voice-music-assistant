@@ -10,6 +10,7 @@
 #include <pulse/sample.h>
 #include <pulse/simple.h>
 
+#include "audio/AfeTestCapture.h"
 #include "audio/PcmRingBuffer.h"
 #include "audio/WebRtcProcessor.h"
 #include "util/Log.h"
@@ -72,6 +73,23 @@ void AudioCapture::SetProcessor(WebRtcProcessor* processor) {
     processor_ = processor;
 }
 
+void AudioCapture::SetAfeLevels(int gain, int noise) {
+    afe_gain_.store(gain, std::memory_order_relaxed);
+    afe_noise_.store(noise, std::memory_order_relaxed);
+}
+
+void AudioCapture::ResetAfeOnNextFrame() {
+    afe_reset_requested_.store(true, std::memory_order_release);
+}
+
+tr_afe::SpeechLevels AudioCapture::ReadAfeLevels() const {
+    return {
+        afe_gain_.load(std::memory_order_relaxed),
+        afe_noise_.load(std::memory_order_relaxed),
+        mic_volume_ptr_ ? mic_volume_ptr_->load(std::memory_order_relaxed) : 100,
+    };
+}
+
 AudioCapture::~AudioCapture() {
     Stop();
 }
@@ -85,6 +103,25 @@ bool AudioCapture::Start() {
     samples_captured_.store(0, std::memory_order_relaxed);
     dropped_samples_  = 0;
     last_drop_log_at_ = 0;
+
+    if (opts_.afe) {
+        const auto valid_ref = [](int channel) {
+            return channel == -1 || channel == 2 || channel == 3;
+        };
+        const auto [left, right] = opts_.ref_channels;
+        if (opts_.backend != Backend::kAlsa || opts_.alsa_channels != 4 ||
+            opts_.mic_channel > 1 || opts_.frames_per_read != tr_afe::kFrameSamples ||
+            !valid_ref(left) || !valid_ref(right) || (right >= 0 && (left < 0 || left == right))) {
+            LVA_LOGE(kTag, "dual-mic AFE needs four ALSA channels, microphones 0/1 and refs 2/3");
+            return false;
+        }
+        try {
+            frontend_ = std::make_unique<tr_afe::Frontend>(*opts_.afe);
+        } catch (const std::exception& error) {
+            LVA_LOGE(kTag, "dual-mic AFE initialization failed: %s", error.what());
+            return false;
+        }
+    }
 
     if (opts_.backend == Backend::kAlsa) {
         snd_pcm_t* pcm = nullptr;
@@ -152,6 +189,31 @@ bool AudioCapture::Start() {
             ::snd_pcm_close(pcm); return false;
         }
 
+        if (frontend_ && rate != tr_afe::kSampleRate) {
+            LVA_LOGE(kTag, "dual-mic AFE needs 16000 Hz capture; got %u Hz", rate);
+            ::snd_pcm_close(pcm);
+            return false;
+        }
+
+        if (!opts_.test_capture_dir.empty()) {
+            if (rate != tr_afe::kSampleRate || opts_.alsa_channels != AfeTestCapture::kChannels ||
+                opts_.frames_per_read != tr_afe::kFrameSamples || opts_.mic_channel > 1) {
+                LVA_LOGE(kTag, "AFE QA capture needs 16000 Hz, four channels and 160-sample frames");
+                ::snd_pcm_close(pcm);
+                return false;
+            }
+            try {
+                test_capture_ = std::make_unique<AfeTestCapture>(AfeTestCapture::Settings{
+                    opts_.test_capture_dir, opts_.test_capture_seconds, opts_.alsa_device,
+                    opts_.mic_channel, opts_.ref_channels, opts_.afe,
+                });
+            } catch (const std::exception& error) {
+                LVA_LOGE(kTag, "AFE QA capture: %s", error.what());
+                ::snd_pcm_close(pcm);
+                return false;
+            }
+        }
+
         alsa_handle_ = pcm;
         running_.store(true, std::memory_order_relaxed);
         thread_ = std::thread([this] { ThreadLoopAlsa(); });
@@ -215,6 +277,7 @@ void AudioCapture::Stop() {
     if (thread_.joinable()) {
         thread_.join();
     }
+    test_capture_.reset();
     running_.store(false, std::memory_order_relaxed);
     LVA_LOGI(kTag, "stopped (captured %llu samples)",
              static_cast<unsigned long long>(
@@ -236,6 +299,10 @@ void AudioCapture::PostFrame(std::int16_t* mic, std::size_t n) {
         }
     }
 
+    PublishSpeech(mic, n);
+}
+
+void AudioCapture::PublishSpeech(const std::int16_t* mic, std::size_t n) {
     const std::size_t written = ring_.Write(mic, n);
     if (written < n) {
         const std::size_t dropped = n - written;
@@ -316,13 +383,18 @@ void AudioCapture::ThreadLoopAlsa() {
     const bool have_ref     = (ref_a >= 0);
     const bool single_ref   = (ref_a >= 0 && ref_b < 0);
     const unsigned mic_ch   = opts_.mic_channel;
+    bool reset_frontend = false;
+    bool frontend_failed = false;
+    tr_afe::PcmFrame qa_wake;
 
     snd_pcm_t* pcm = static_cast<snd_pcm_t*>(alsa_handle_);
+    if (test_capture_) test_capture_->Begin();
 
     while (!stop_requested_.load(std::memory_order_relaxed)) {
         if (pcm == nullptr) break;
 
         snd_pcm_sframes_t r = ::snd_pcm_readi(pcm, il.data(), period);
+        const bool record_test_frame = test_capture_ && test_capture_->WantsFrame();
         if (r < 0) {
             const int err = static_cast<int>(r);
             if (err == -EPIPE || err == -ESTRPIPE || err == -EINTR ||
@@ -341,6 +413,7 @@ void AudioCapture::ThreadLoopAlsa() {
                 if (processor_ != nullptr && have_ref) {
                     processor_->ResetEcho();
                 }
+                reset_frontend = true;
                 continue;
             }
             if (!stop_requested_.load(std::memory_order_relaxed)) {
@@ -357,10 +430,14 @@ void AudioCapture::ThreadLoopAlsa() {
             if (processor_ != nullptr && have_ref) {
                 processor_->ResetEcho();
             }
+            reset_frontend = true;
             continue;
         }
 
-        if (mic_muted_ptr_ && mic_muted_ptr_->load(std::memory_order_relaxed)) continue;
+        if (mic_muted_ptr_ && mic_muted_ptr_->load(std::memory_order_relaxed)) {
+            reset_frontend = true;
+            continue;
+        }
         for (std::size_t i = 0; i < period; ++i) {
             const std::int16_t* row = il.data() + i * nch;
             mic[i] = row[mic_ch];
@@ -378,12 +455,48 @@ void AudioCapture::ThreadLoopAlsa() {
             }
         }
 
+        if (frontend_) {
+            reset_frontend |= afe_reset_requested_.exchange(false, std::memory_order_acq_rel);
+            tr_afe::PcmFrame primary{}, secondary{}, render{};
+            for (std::size_t i = 0; i < period; ++i) {
+                primary[i] = mic[i];
+                secondary[i] = il[i * nch + (1 - mic_ch)];
+                render[i] = ref[i];
+            }
+            const auto levels = ReadAfeLevels();
+            const bool gap_before = reset_frontend;
+            tr_afe::Output output;
+            if ((reset_frontend && !frontend_->Reset()) ||
+                !frontend_->Process(primary, secondary, render, levels, output)) {
+                if (!frontend_failed) LVA_LOGW(kTag, "dual-mic AFE failed; resetting stream");
+                frontend_failed = true;
+                reset_frontend = true;
+                continue;
+            }
+            frontend_failed = false;
+            reset_frontend = false;
+            if ((mic_muted_ptr_ && mic_muted_ptr_->load(std::memory_order_relaxed)) ||
+                afe_reset_requested_.load(std::memory_order_acquire)) continue;
+            for (PcmRingBuffer* tap : wake_taps_) tap->Write(output.wake.data(), period);
+            PublishSpeech(output.speech.data(), period);
+            if (record_test_frame) {
+                test_capture_->Append(il.data(), output.wake.data(), output.speech.data(),
+                                      output.reference_mic.data(), levels, gap_before,
+                                      output.playback_active, output.spatial_active);
+            }
+            continue;
+        }
+
+        const bool qa_mute_transition = record_test_frame &&
+            afe_reset_requested_.exchange(false, std::memory_order_acq_rel);
+        bool have_linear_wake = false;
         if (processor_ != nullptr) {
             if (have_ref) {
                 processor_->ProcessReverse(ref.data(), period);
             }
 
             processor_->Process(mic.data(), period);
+            if (record_test_frame) std::copy_n(mic.data(), period, qa_wake.begin());
 
             for (PcmRingBuffer* tap : wake_taps_) {
                 tap->Write(mic.data(), period);
@@ -393,10 +506,8 @@ void AudioCapture::ThreadLoopAlsa() {
             // detector gets no frames.
             if (!linear_wake_taps_.empty()) {
                 // GetLinearAecOutput() overwrites the buffer on success.
-                const bool have_linear_wake =
-                    processor_->GetLinearAecOutput(
-                        linear_wake_frame.data(),
-                        linear_wake_frame.size());
+                have_linear_wake = processor_->GetLinearAecOutput(
+                    linear_wake_frame.data(), linear_wake_frame.size());
 
                 if (have_linear_wake) {
                     for (PcmRingBuffer* tap : linear_wake_taps_) {
@@ -413,7 +524,20 @@ void AudioCapture::ThreadLoopAlsa() {
         }
 
         PostFrame(mic.data(), period);
+        if (record_test_frame && processor_) {
+            if (!qa_mute_transition && !afe_reset_requested_.load(std::memory_order_acquire) &&
+                (!mic_muted_ptr_ || !mic_muted_ptr_->load(std::memory_order_relaxed))) {
+                test_capture_->Append(il.data(), qa_wake.data(), mic.data(),
+                                      have_linear_wake ? linear_wake_frame.data() : nullptr,
+                                      ReadAfeLevels(), reset_frontend, -1, -1);
+                reset_frontend = false;
+            } else {
+                reset_frontend = true;
+            }
+        }
     }
+
+    if (test_capture_) test_capture_->Seal();
 
     // The capture thread owns handle teardown (see Stop()).
     if (pcm != nullptr) {

@@ -21,6 +21,10 @@ struct CliOptions {
     std::string capture_alsa_device = "hw:0,4";
     int capture_mic_channel = 0;
     std::string capture_ref_channels = "2,3";
+    std::string capture_afe = "legacy";
+    std::filesystem::path afe_config;
+    std::filesystem::path afe_test_capture_dir;
+    unsigned afe_test_capture_seconds = 60;
 
     double continue_conversation_delay = 0.5;  // seconds
 
@@ -32,6 +36,7 @@ struct CliOptions {
     std::string tts_data_dir = "/usr/share/thirdreality/tts/espeak-ng-data";
     std::string conversation_agent;
     std::string stt_dump_wav;
+    std::filesystem::path stt_dump_dir;
 
     bool debug = false;
 };

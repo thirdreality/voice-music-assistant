@@ -1,8 +1,13 @@
 #include <algorithm>
 #include <array>
+#include <cerrno>
+#include <cstring>
 #include <filesystem>
 
+#include <sys/stat.h>
+
 #include "app/Application.h"
+#include "audio/AfeConfig.h"
 #include "audio/AudioCapture.h"
 #include "audio/LibMpvPlayer.h"
 #include "audio/PcmRingBuffer.h"
@@ -79,6 +84,10 @@ bool Application::SetupAudio() {
     satellite_ring = std::make_unique<lva::audio::PcmRingBuffer>(16'000 * 2);
 
     PrepareSpeechModel();
+    if (!cli.stt_dump_dir.empty() && !use_local_voice) {
+        LVA_LOGE(kTag, "--stt-dump-dir requires the selected local voice backend and an installed STT model");
+        return false;
+    }
 
     lva::audio::AudioCapture::Options cap_opts;
     const bool use_alsa_backend = (cli.capture_backend == "alsa");
@@ -88,9 +97,18 @@ bool Application::SetupAudio() {
         cap_opts.alsa_channels = 4;
         cap_opts.mic_channel = static_cast<unsigned>(std::max(0, cli.capture_mic_channel));
         cap_opts.frames_per_read = 160;  // one WebRTC frame
+        cap_opts.test_capture_dir = cli.afe_test_capture_dir;
+        cap_opts.test_capture_seconds = cli.afe_test_capture_seconds;
         // "a,b" / "a" / "" / "none"
         std::array<int, 2> refs = {-1, -1};
-        if (!cli.capture_ref_channels.empty() && cli.capture_ref_channels != "none") {
+        if (cli.capture_afe != "legacy" || !cap_opts.test_capture_dir.empty()) {
+            try {
+                refs = lva::audio::ParseAfeReferences(cli.capture_ref_channels);
+            } catch (const std::exception& error) {
+                LVA_LOGE(kTag, "%s", error.what());
+                return false;
+            }
+        } else if (!cli.capture_ref_channels.empty() && cli.capture_ref_channels != "none") {
             std::size_t comma = cli.capture_ref_channels.find(',');
             try {
                 refs[0] = std::stoi(cli.capture_ref_channels.substr(0, comma));
@@ -106,6 +124,24 @@ bool Application::SetupAudio() {
             }
         }
         cap_opts.ref_channels = refs;
+        if (cli.capture_afe != "legacy") {
+            if (cli.capture_mic_channel < 0 || cli.capture_mic_channel > 1) {
+                LVA_LOGE(kTag, "dual-mic AFE needs --capture-mic-channel 0 or 1");
+                return false;
+            }
+            cap_opts.afe.emplace();
+            cap_opts.afe->mode = cli.capture_afe == "mvdr"
+                                     ? tr_afe::SpatialMode::kMvdr : tr_afe::SpatialMode::kDelaySum;
+            cap_opts.afe->has_reference = refs[0] >= 0;
+            if (!cli.afe_config.empty()) {
+                try {
+                    lva::audio::LoadAfeCalibration(cli.afe_config, *cap_opts.afe);
+                } catch (const std::exception& error) {
+                    LVA_LOGE(kTag, "AFE calibration: %s", error.what());
+                    return false;
+                }
+            }
+        }
     } else if (cli.capture_backend == "pulse") {
         cap_opts.backend = lva::audio::AudioCapture::Backend::kPulse;
         cap_opts.frames_per_read = 1600;
@@ -118,7 +154,7 @@ bool Application::SetupAudio() {
 
     audio_capture = std::make_unique<lva::audio::AudioCapture>(cap_opts, *satellite_ring);
     audio_capture->AddWakeTap(*wake_ring);
-    audio_capture->AddLinearWakeTap(*linear_wake_ring);
+    if (!cap_opts.afe) audio_capture->AddLinearWakeTap(*linear_wake_ring);
     if (local_stt_ring) audio_capture->AddTap(*local_stt_ring);
 
     // Set when a first-boot default is filled in, so sound.json is saved
@@ -132,15 +168,23 @@ bool Application::SetupAudio() {
     }
 
     const bool aec_enabled = use_alsa_backend && (cap_opts.ref_channels[0] >= 0);
-    LVA_LOGI(kTag, "capture backend=%s aec=%s", use_alsa_backend ? "alsa" : "pulse",
-             aec_enabled ? "enabled" : "disabled");
+    LVA_LOGI(kTag, "capture backend=%s afe=%s aec=%s", use_alsa_backend ? "alsa" : "pulse",
+             cli.capture_afe.c_str(), aec_enabled ? "enabled" : "disabled");
 
-    webrtc_processor = std::make_unique<lva::audio::WebRtcProcessor>(
-        state.preferences.mic_auto_gain, state.preferences.mic_noise_suppression, aec_enabled);
-    audio_capture->SetProcessor(webrtc_processor.get());
+    audio_capture->SetAfeLevels(state.preferences.mic_auto_gain, state.preferences.mic_noise_suppression);
+    if (!cap_opts.afe) {
+        webrtc_processor = std::make_unique<lva::audio::WebRtcProcessor>(
+            state.preferences.mic_auto_gain, state.preferences.mic_noise_suppression, aec_enabled);
+        audio_capture->SetProcessor(webrtc_processor.get());
+    }
     audio_capture->SetMicVolumeSource(&state.mic_volume_live);
     audio_capture->SetMicMuteSource(&state.mic_muted);
 
+    if (!cli.stt_dump_dir.empty() && ::mkdir(cli.stt_dump_dir.c_str(), 0700) != 0) {
+        LVA_LOGE(kTag, "create new STT dump directory %s: %s",
+                 cli.stt_dump_dir.c_str(), std::strerror(errno));
+        return false;
+    }
     return true;
 }
 

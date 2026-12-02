@@ -1,4 +1,5 @@
 #include "app/Application.h"
+#include "audio/AudioCapture.h"
 #include "audio/LibMpvPlayer.h"
 #include "audio/MicroWakeWord.h"
 #include "audio/OpenWakeWord.h"
@@ -27,6 +28,9 @@ void Application::BindPreferenceEffects() {
             },
         .muted_changed =
             [this](bool muted) {
+                if (audio_capture && (!webrtc_processor || !cli.afe_test_capture_dir.empty())) {
+                    audio_capture->ResetAfeOnNextFrame();
+                }
                 if (mic_mute_gpio) mic_mute_gpio->SyncToHardware(muted);
                 if (muted && satellite) satellite->OnMicMuted();
                 if (mute_switch_entity) mute_switch_entity->BroadcastState();
@@ -90,6 +94,7 @@ void Application::BindPreferenceEffects() {
         .mic_levels_changed =
             [this](int gain, int noise) {
                 if (webrtc_processor) webrtc_processor->SetLevels(gain, noise);
+                if (audio_capture) audio_capture->SetAfeLevels(gain, noise);
             },
     });
 }

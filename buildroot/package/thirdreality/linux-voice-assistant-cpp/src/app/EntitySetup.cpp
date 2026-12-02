@@ -55,7 +55,7 @@ void Application::RegisterEntities() {
 
     {
         auto media = std::make_unique<lva::entities::MediaPlayerEntity>(
-            next_key++, state, music_player.get(), announce_player.get(), *webrtc_processor);
+            next_key++, state, music_player.get(), announce_player.get(), webrtc_processor.get());
         media_player_entity = RegisterEntity(state, std::move(media));
     }
 

@@ -4,14 +4,20 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <tr_afe/Frontend.h>
 
 namespace lva::audio {
 
 class PcmRingBuffer;
 class WebRtcProcessor;
+class AfeTestCapture;
 
 class AudioCapture {
    public:
@@ -33,6 +39,9 @@ class AudioCapture {
         // 0-based AEC reference channels. Two >=0 → downmixed to mono;
         // second = -1 → single-channel ref; first = -1 → AEC disabled.
         std::array<int, 2> ref_channels = {2, 3};
+        std::optional<tr_afe::Config> afe;
+        std::filesystem::path test_capture_dir;
+        unsigned test_capture_seconds = 60;
 
         // alsa: period size, must equal the WebRTC frame (160).
         std::size_t frames_per_read = 160;
@@ -55,6 +64,8 @@ class AudioCapture {
     void AddLinearWakeTap(PcmRingBuffer& ring);
 
     void SetProcessor(WebRtcProcessor* processor);
+    void SetAfeLevels(int gain, int noise);
+    void ResetAfeOnNextFrame();
 
     void SetMicVolumeSource(const std::atomic<int>* vol) {
         mic_volume_ptr_ = vol;
@@ -81,6 +92,8 @@ class AudioCapture {
     void ThreadLoopAlsa();
 
     void PostFrame(std::int16_t* mic, std::size_t n);
+    void PublishSpeech(const std::int16_t* mic, std::size_t n);
+    tr_afe::SpeechLevels ReadAfeLevels() const;
 
     Options                  opts_;
     PcmRingBuffer&           ring_;
@@ -88,6 +101,11 @@ class AudioCapture {
     std::vector<PcmRingBuffer*> wake_taps_;
     std::vector<PcmRingBuffer*> linear_wake_taps_;
     WebRtcProcessor*         processor_ = nullptr;
+    std::unique_ptr<tr_afe::Frontend> frontend_;
+    std::unique_ptr<AfeTestCapture> test_capture_;
+    std::atomic<int> afe_gain_{0};
+    std::atomic<int> afe_noise_{0};
+    std::atomic<bool> afe_reset_requested_{false};
 
     const std::atomic<int>*  mic_volume_ptr_ = nullptr;
     const std::atomic<bool>* mic_muted_ptr_ = nullptr;

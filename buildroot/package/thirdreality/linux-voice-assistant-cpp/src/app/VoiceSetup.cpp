@@ -46,6 +46,7 @@ void Application::StartVoice() {
 
         lva::satellite::LocalStt::Options stt_opts;
         stt_opts.dump_wav_path = cli.stt_dump_wav;
+        stt_opts.dump_directory = cli.stt_dump_dir;
         local_stt = std::make_unique<lva::satellite::LocalStt>(
             std::make_unique<lva::audio::WhisperStt>(wcfg), *local_stt_ring, stt_opts);
         local_stt->Start();
@@ -73,7 +74,7 @@ void Application::StartVoice() {
     // HA only manages the primary one.
     linear_wakeword_engine = std::make_unique<lva::audio::WakeWordEngine>(*linear_wake_ring);
 
-    if (!use_openwakeword) {
+    if (webrtc_processor && !use_openwakeword) {
         for (const auto& primary_model : wakeword_engine->SnapshotModels()) {
             if (!primary_model) continue;
 

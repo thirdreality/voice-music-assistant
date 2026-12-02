@@ -48,9 +48,9 @@ MediaPlayerEntity::MediaPlayerEntity(std::uint32_t key,
                                      lva::state::ServerState& state,
                                      lva::audio::IAudioPlayer* player,
                                      lva::audio::IAudioPlayer* announce_player,
-                                     lva::audio::WebRtcProcessor& processor)
+                                     lva::audio::WebRtcProcessor* processor)
     : Entity(key, kObjectId, kDisplayName), state_(state), announce_player_(announce_player),
-      processor_(&processor), player_(player) {
+      processor_(processor), player_(player) {
     pre_mute_volume_ = state_.volume.load(std::memory_order_relaxed);
     if (player_ != nullptr) {
         player_->SetStateChangedCallback(
