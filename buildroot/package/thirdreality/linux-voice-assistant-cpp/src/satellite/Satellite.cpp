@@ -395,6 +395,9 @@ void Satellite::OpenStreamToHa(const std::string& wake_word_phrase) {
     ::VoiceAssistantRequest req;
     req.set_start(true);
     req.set_wake_word_phrase(wake_word_phrase);
+    // HA multiplies the streamed audio by audio_settings.volume_multiplier.
+    // An absent field decodes as 0.0 and silences the whole utterance.
+    req.mutable_audio_settings()->set_volume_multiplier(1.0f);
     if (!state_.broadcast(lva::proto::kIdVoiceAssistantRequest, req)) {
         LVA_LOGW(kTag, "HA voice pipeline request was not delivered");
         ResetHaPipeline("HA voice request not delivered");
@@ -464,6 +467,7 @@ void Satellite::BeginListening() {
     }
     ::VoiceAssistantRequest req;
     req.set_start(true);
+    req.mutable_audio_settings()->set_volume_multiplier(1.0f);
     if (!active_wake_phrase_.empty()) {
         req.set_wake_word_phrase(active_wake_phrase_);
     }
