@@ -111,6 +111,18 @@ std::optional<int> ParseControlInteger(const std::string& command, const char* p
     return static_cast<int>(value);
 }
 
+// Short audible confirmation for a physical button press. Played through
+// paplay so it mixes with, and never interrupts, speech or music. Names are
+// fixed constants; a missing file or player is silently ignored.
+void PlayButtonTone(const char* name) {
+    const std::string command =
+        std::string("paplay /usr/share/thirdreality/sounds/") + name +
+        " >/dev/null 2>&1 &";
+    if (std::system(command.c_str()) != 0) {
+        LVA_LOGW(kTag, "button tone '%s' not started", name);
+    }
+}
+
 }  // namespace
 
 bool Application::HandleControl(const std::string& cmd) {
@@ -148,6 +160,7 @@ bool Application::HandleControl(const std::string& cmd) {
                                                               : "triple_press";
             home_button_entity->Trigger(event_type, state.broadcast);
         }
+        PlayButtonTone("button_home.wav");
         return true;
     }
     if (const auto delta = ParseControlInteger(cmd, "CONFIG_ADJUST_VOLUME:")) {
@@ -156,11 +169,19 @@ bool Application::HandleControl(const std::string& cmd) {
         // live value immediately, while disk writes may be coalesced later.
         state.PersistVolume(state.volume.load(std::memory_order_relaxed) +
                             static_cast<double>(*delta) / 100.0);
+        PlayButtonTone(*delta > 0 ? "button_volume_up.wav" : "button_volume_down.wav");
         return true;
     }
     if (const auto value = ParseControlInteger(cmd, "CONFIG_SET_VOLUME:")) {
         if (*value < 0 || *value > 100) return false;
-        state.PersistVolume(static_cast<double>(*value) / 100.0);
+        // Older button daemons send the new absolute level. At either end of
+        // the range the level does not change, but the press still gets a tone.
+        const double target = static_cast<double>(*value) / 100.0;
+        const double before = state.volume.load(std::memory_order_relaxed);
+        state.PersistVolume(target);
+        const bool up = target > before + 0.001 || (*value == 100 && target >= before - 0.001);
+        const bool down = target < before - 0.001 || (*value == 0 && target <= before + 0.001);
+        if (up || down) PlayButtonTone(up ? "button_volume_up.wav" : "button_volume_down.wav");
         return true;
     }
     if (const auto value = ParseControlInteger(cmd, "CONFIG_SET_MIC_MUTE:")) {
