@@ -221,7 +221,8 @@ bool MicroWakeWord::Process(const float* frames,
                               probabilities_.begin(),
                               probabilities_.end(), 0.0f)
                           / static_cast<float>(probabilities_.size());
-        const float cutoff = cutoff_live_.load(std::memory_order_relaxed);
+        const float cutoff = std::min(cutoff_live_.load(std::memory_order_relaxed),
+                                      cutoff_cap_.load(std::memory_order_relaxed));
 
         // Skip quiet frames; a sparse heartbeat still shows liveness.
         {

@@ -65,6 +65,10 @@ class ServerState {
     using ConnectionPredicate = std::function<bool()>;
     ConnectionPredicate has_voice_client;
 
+    // Home Assistant asked for the audio from before each wake so it can check
+    // the wake word a second time. Set from the voice subscription.
+    std::atomic<bool> wake_check_wanted{false};
+
     using ConnectionEventFn = std::function<void()>;
     ConnectionEventFn on_client_authenticated;
 
