@@ -686,7 +686,7 @@ void Satellite::Unduck() {
     }
 }
 
-void Satellite::StartTimerRing() {
+void Satellite::StartTimerRing(const std::string& timer_id) {
     if (timer_ringing_) return;  // already ringing
     if (speech_active_ && announce_player_ != nullptr) {
         continue_conversation_ = false;
@@ -694,8 +694,10 @@ void Satellite::StartTimerRing() {
         announce_player_->Stop();
         FinishSpeech(false);
     }
+    ringing_timer_id_ = timer_id;
     timer_ringing_    = true;
     timer_ring_start_ = std::chrono::steady_clock::now();
+    LVA_LOGI(kTag, "TIMER_FINISHED — ringing (timer_id=%s)", ringing_timer_id_.c_str());
     if (announce_player_ != nullptr) {
         if (!announce_player_->Play(kTimerFinishedSoundPath, [this](bool ok) {
             OnTimerSoundEof(ok);
@@ -712,6 +714,7 @@ void Satellite::StartTimerRing() {
 void Satellite::StopTimerRing() {
     if (!timer_ringing_) return;
     timer_ringing_ = false;
+    ringing_timer_id_.clear();
     if (announce_player_ != nullptr) {
         announce_player_->Stop();
     }
@@ -1615,12 +1618,13 @@ bool Satellite::HandleMessage(std::uint32_t msg_type_id,
         case kIdVoiceAssistantTimerEventResponse: {
             const auto& timer_msg =
                 static_cast<const ::VoiceAssistantTimerEventResponse&>(msg);
-            const int evt = static_cast<int>(timer_msg.event_type());
-            if (evt == 3) {
-                LVA_LOGI(kTag, "TIMER_FINISHED — ringing");
-                StartTimerRing();
-            } else if (evt == 2) {
-                LVA_LOGI(kTag, "TIMER_CANCELLED — stopping ring");
+            const auto event = timer_msg.event_type();
+            const auto& timer_id = timer_msg.timer_id();
+            if (event == ::VOICE_ASSISTANT_TIMER_FINISHED) {
+                StartTimerRing(timer_id);
+            } else if (event == ::VOICE_ASSISTANT_TIMER_CANCELLED &&
+                       timer_ringing_ && timer_id == ringing_timer_id_) {
+                LVA_LOGI(kTag, "TIMER_CANCELLED — stopping ring (timer_id=%s)", timer_id.c_str());
                 StopTimerRing();
             }
             return true;

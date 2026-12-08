@@ -125,7 +125,7 @@ class Satellite {
     void CheckHaWatchdog();
     void ResetHaPipeline(const char* reason);
 
-    void StartTimerRing();
+    void StartTimerRing(const std::string& timer_id);
     void StopTimerRing();
     void OnTimerSoundEof(bool success);
     void Duck();
@@ -182,6 +182,7 @@ class Satellite {
     AnnouncementHaEvents announcement_ha_events_ = AnnouncementHaEvents::kNormal;
 
     bool                                  timer_ringing_ = false;
+    std::string                           ringing_timer_id_;
     std::chrono::steady_clock::time_point timer_ring_start_{};
 
     bool   ducked_           = false;
