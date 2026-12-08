@@ -1451,23 +1451,23 @@ void Satellite::ApplyWakeConfiguration(WakeConfigurationResult result) {
     const int load_failures = result.failures;
     if (!new_micro.empty() || !new_open.empty()) {
         std::size_t slot = 0;
-        auto apply_default = [&](float cutoff) {
-            if (slot == 0 &&
-                !state_.preferences.wake_word_1_sensitivity.has_value()) {
-                state_.preferences.wake_word_1_sensitivity = cutoff;
-            } else if (slot == 1 &&
-                !state_.preferences.wake_word_2_sensitivity.has_value()) {
-                state_.preferences.wake_word_2_sensitivity = cutoff;
+        auto apply_sensitivity = [this, &slot](const auto& model) {
+            auto& sensitivity = slot++ == 0 ? state_.preferences.wake_word_1_sensitivity
+                                            : state_.preferences.wake_word_2_sensitivity;
+            if (sensitivity) {
+                model->SetProbabilityCutoff(static_cast<float>(*sensitivity));
+            } else {
+                sensitivity = model->config().probability_cutoff;
             }
-            ++slot;
         };
         for (const auto& m : new_micro) {
             if (slot >= 2) break;
-            apply_default(m->config().probability_cutoff);
+            if (m->config().id == "stop") continue;
+            apply_sensitivity(m);
         }
         for (const auto& m : new_open) {
             if (slot >= 2) break;
-            apply_default(m->config().probability_cutoff);
+            apply_sensitivity(m);
         }
 
         // Persist loaded ids in slot order (micro, then open), before
