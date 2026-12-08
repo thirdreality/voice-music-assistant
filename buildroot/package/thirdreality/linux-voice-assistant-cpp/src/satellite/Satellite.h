@@ -130,7 +130,15 @@ class Satellite {
     struct PendingWake {
         std::string model_id;
         float       prob = 0.0f;
+        std::chrono::steady_clock::time_point at{};
     };
+
+    // Wake word double-check by Home Assistant. Main-loop thread only.
+    void StartCheckedPipeline(const PendingWake& wake);
+    void EndCheckedWake(const char* why, bool accepted);
+    std::vector<std::int16_t> preroll_;
+    bool checking_wake_ = false;
+    std::chrono::steady_clock::time_point check_deadline_{};
 
     lva::audio::IAudioPlayer* music_player_;
     std::function<void(bool)> duck_sendspin_;
