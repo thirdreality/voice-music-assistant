@@ -24,6 +24,7 @@ constexpr const char* kTag = "main";
 }
 
 void Application::StartVoice() {
+    state.wake_pre_roll_ms = cli.wake_pre_roll_ms;
     satellite = std::make_unique<lva::satellite::Satellite>(state, *satellite_ring,
                                                             *wakeword_engine, announce_player.get(),
                                                             *music_player, [this](bool ducked) {

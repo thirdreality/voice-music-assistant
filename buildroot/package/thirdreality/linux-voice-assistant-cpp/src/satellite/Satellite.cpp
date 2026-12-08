@@ -112,14 +112,16 @@ bool Satellite::IsIdle() const {
 
 void Satellite::OnWakeDetected(const std::string& model_id, float prob) {
     if (state_.mic_muted.load(std::memory_order_relaxed)) return;
+    const auto detected_at = std::chrono::steady_clock::now();
+    const auto capture_position = mic_ring_.WritePosition();
     const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
     if (now_ns < refractory_until_ns_.load(std::memory_order_relaxed)) {
         return;  // fast-path drop on ww-engine thread
     }
-    pending_wake_data_.model_id = model_id;
-    pending_wake_data_.prob     = prob;
-    pending_wake_.store(true, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(pending_wake_mutex_);
+    if (state_.mic_muted.load(std::memory_order_relaxed) || pending_wake_) return;
+    pending_wake_ = PendingWake{model_id, prob, capture_position, detected_at};
 }
 
 void Satellite::OnStopDetected() {
@@ -231,10 +233,15 @@ void Satellite::PrepareForMediaAnnouncement() {
     }
     if (wake_sound_pending_.exchange(false, std::memory_order_acq_rel)) {
         if (announce_player_ != nullptr) announce_player_->Stop();
-        CancelLocalTurn();
-        pipeline_active_ = false;
-        Unduck();
-        lva::tr::Show(lva::tr::LedState::Idle);
+        if (LocalVoiceEnabled()) {
+            CancelLocalTurn();
+            pipeline_active_ = false;
+            Unduck();
+            lva::tr::Show(lva::tr::LedState::Idle);
+        } else {
+            DiscardHaEventsForAnnouncement();
+            ResetHaPipeline("media announcement during wake");
+        }
     }
     if (!speech_active_ || announce_player_ == nullptr) return;
 
@@ -271,7 +278,9 @@ std::string Satellite::WakeWordPhraseFor(const std::string& model_id) const {
     return model_id;
 }
 
-void Satellite::StartPipeline(const std::string& wake_word_phrase) {
+void Satellite::StartPipeline(const std::string& wake_word_phrase,
+                              std::size_t capture_position,
+                              std::chrono::steady_clock::time_point detected_at) {
     if (state_.mic_muted.load(std::memory_order_relaxed)) return;
     const auto now = std::chrono::steady_clock::now();
     const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -327,7 +336,7 @@ void Satellite::StartPipeline(const std::string& wake_word_phrase) {
         "stop-word guard armed: 1000 ms");
 
     pipeline_active_       = true;
-    is_streaming_audio_    = false;  // not yet — wakeup sound first
+    is_streaming_audio_    = false;
     DisarmHaWatchdog();
     tts_url_.clear();
     tts_played_            = false;
@@ -337,57 +346,46 @@ void Satellite::StartPipeline(const std::string& wake_word_phrase) {
     lva::tr::Show(lva::tr::LedState::Listening);
     Duck();
 
-    if (announce_player_ != nullptr) {
-        if (LocalVoiceEnabled() && local_.stt->Ready()) {
-            local_.stt->PrepareUtterance();
-        }
-        const std::string phrase_copy = wake_word_phrase;
-        wake_sound_pending_ = true;
-        const bool started = announce_player_->Play(kWakeupSoundPath, [this, phrase_copy](bool ok) {
-            if (!wake_sound_pending_.exchange(false,
-                                               std::memory_order_acq_rel)) {
-                return;
-            }
-            if (!ok) LVA_LOGW(kTag, "wake sound failed; starting voice without chime");
-            OpenStreamToHa(phrase_copy, ok);
-        });
-        if (!started) {
-            LVA_LOGW(kTag, "wake sound failed; starting voice without chime");
-            wake_sound_pending_ = false;
-            OpenStreamToHa(phrase_copy);
-        }
-    } else {
+    const bool local_voice = LocalVoiceEnabled();
+    if (!local_voice) {
+        // Keep a short lead-in plus every sample captured since detection.
+        // The existing HA protocol treats all audio as command audio, so do
+        // not prepend the full wake phrase by default.
+        const auto pre_roll = static_cast<std::size_t>(
+            std::clamp(state_.wake_pre_roll_ms, 0, 2000)) * 16;
+        const auto retained = mic_ring_.KeepFrom(capture_position, pre_roll);
+        wake_detected_at_ = detected_at;
+        first_audio_pending_ = true;
+        LVA_LOGD(kTag, "wake audio retained: %zu samples (%.0f ms), pre-roll=%d ms",
+                 retained, retained / 16.0, state_.wake_pre_roll_ms);
         OpenStreamToHa(wake_word_phrase);
+        if (is_streaming_audio_) PumpAudioToHa();
+    }
+
+    if (announce_player_ == nullptr) {
+        if (local_voice) BeginLocalListening();
+        return;
+    }
+    if (local_voice && local_.stt->Ready()) {
+        local_.stt->PrepareUtterance();
+    }
+
+    // Play the wake chime even if HA is unavailable and the turn was reset.
+    wake_sound_pending_ = pipeline_active_.load(std::memory_order_relaxed);
+    const bool started = announce_player_->Play(kWakeupSoundPath, [this, local_voice](bool ok) {
+        if (!wake_sound_pending_.exchange(false, std::memory_order_acq_rel)) return;
+        if (!ok) LVA_LOGW(kTag, "wake sound failed; continuing voice without chime");
+        if (local_voice && pipeline_active_) BeginLocalListening(ok);
+    });
+    if (!started) {
+        LVA_LOGW(kTag, "wake sound failed; continuing voice without chime");
+        wake_sound_pending_ = false;
+        if (local_voice && pipeline_active_) BeginLocalListening();
     }
 }
 
-void Satellite::OpenStreamToHa(const std::string& wake_word_phrase, bool chime_played) {
-    if (!pipeline_active_) {
-        LVA_LOGD(kTag, "OpenStreamToHa: pipeline no longer active; skip");
-        return;
-    }
-    if (LocalVoiceEnabled()) {
-        BeginLocalListening(chime_played);
-        return;
-    }
-    is_streaming_audio_ = true;
-
-    {
-        std::int16_t scratch[1024];
-        std::size_t total_drained = 0;
-        while (true) {
-            const std::size_t got = mic_ring_.Read(scratch,
-                                                   sizeof(scratch) /
-                                                   sizeof(scratch[0]));
-            if (got == 0) break;
-            total_drained += got;
-        }
-        if (total_drained > 0) {
-            LVA_LOGD(kTag, "drained %zu samples (%.0f ms) before stream",
-                     total_drained,
-                     total_drained * 1000.0 / 16000.0);
-        }
-    }
+void Satellite::OpenStreamToHa(const std::string& wake_word_phrase) {
+    if (!pipeline_active_) return;
 
     if (!state_.broadcast || !state_.has_voice_client ||
         !state_.has_voice_client()) {
@@ -406,7 +404,12 @@ void Satellite::OpenStreamToHa(const std::string& wake_word_phrase, bool chime_p
         ResetHaPipeline("HA voice request not delivered");
         return;
     }
+    is_streaming_audio_ = true;
+    LVA_LOGD(kTag, "HA start requested %.1f ms after wake detection",
+             std::chrono::duration<double, std::milli>(
+                 std::chrono::steady_clock::now() - wake_detected_at_).count());
     ArmHaWatchdog(kHaStartTimeout);
+    ha_run_started_ = false;
     ha_user_speaking_ = false;
     ha_last_audio_at_ = std::chrono::steady_clock::now();
     ha_wait_deadline_ = ha_last_audio_at_ + kHaSpeechStartTimeout;
@@ -415,11 +418,15 @@ void Satellite::OpenStreamToHa(const std::string& wake_word_phrase, bool chime_p
 void Satellite::PumpAudioToHa() {
     std::vector<std::int16_t> chunk(kAudioPumpSamples);
 
-    // Drain while idle, so an overrun only means streaming fell behind.
-    if (!is_streaming_audio_ || !state_.broadcast ||
-        state_.mic_muted.load(std::memory_order_relaxed)) {
-        while (mic_ring_.Read(chunk.data(), chunk.size()) > 0) {
-        }
+    // The consumer advances the read cursor to maintain rolling history;
+    // capture never rewrites unread samples or moves the consumer's cursor.
+    if (state_.mic_muted.load(std::memory_order_relaxed) || !state_.broadcast ||
+        !state_.has_voice_client || !state_.has_voice_client() || LocalVoiceEnabled()) {
+        mic_ring_.KeepLatest(0);
+        return;
+    }
+    if (!is_streaming_audio_) {
+        mic_ring_.KeepLatest(16'000 * 2);
         return;
     }
 
@@ -433,11 +440,21 @@ void Satellite::PumpAudioToHa() {
                            got * sizeof(std::int16_t));
         if (state_.broadcast(lva::proto::kIdVoiceAssistantAudio, audio_msg)) {
             ha_last_audio_at_ = std::chrono::steady_clock::now();
+            if (first_audio_pending_) {
+                first_audio_pending_ = false;
+                LVA_LOGD(kTag, "first HA audio sent %.1f ms after wake detection",
+                         std::chrono::duration<double, std::milli>(
+                             ha_last_audio_at_ - wake_detected_at_).count());
+            }
+        } else {
+            ResetHaPipeline("HA audio delivery failed");
+            break;
         }
     }
 }
 
 void Satellite::StopAudioStreaming() {
+    first_audio_pending_ = false;
     if (!is_streaming_audio_) return;
     is_streaming_audio_ = false;
     ha_user_speaking_ = false;
@@ -455,10 +472,7 @@ void Satellite::BeginListening() {
         return;
     }
     // Drain stale mic audio captured during TTS playback before re-streaming.
-    {
-        std::int16_t scratch[1024];
-        while (mic_ring_.Read(scratch, 1024) > 0) {}
-    }
+    mic_ring_.KeepLatest(0);
     lva::tr::Show(lva::tr::LedState::Listening);
     is_streaming_audio_ = true;
     pipeline_active_    = true;
@@ -480,6 +494,7 @@ void Satellite::BeginListening() {
         return;
     }
     ArmHaWatchdog(kHaStartTimeout);
+    ha_run_started_ = false;
     ha_user_speaking_ = false;
     ha_last_audio_at_ = std::chrono::steady_clock::now();
     ha_wait_deadline_ = ha_last_audio_at_ + kHaSpeechStartTimeout;
@@ -528,6 +543,7 @@ void Satellite::PlayTts() {
     }
 
     tts_played_ = true;
+    wake_sound_pending_ = false;  // TTS may replace a still-playing wake chime.
     DisarmHaWatchdog();  // FinishSpeech ends the turn from here
     LVA_LOGI(kTag, "playing TTS: %s", tts_url_.c_str());
     lva::tr::Show(lva::tr::LedState::Speaking);
@@ -585,6 +601,7 @@ void Satellite::PlayAnnounce(const std::string& media_id,
     announce_player_->Stop();
     continue_listen_at_ns_.store(0, std::memory_order_relaxed);
     if (is_streaming_audio_) {
+        DiscardHaEventsForAnnouncement();
         StopAudioStreaming();
         if (state_.broadcast) {
             ::VoiceAssistantRequest req;
@@ -728,9 +745,45 @@ void Satellite::OnTimerSoundEof(bool success) {
     }
 }
 
+void Satellite::DiscardHaEventsForAnnouncement() {
+    if (ha_run_started_) {
+        announcement_ha_events_ = AnnouncementHaEvents::kWaitForRunStart;
+    } else if (announcement_ha_events_ == AnnouncementHaEvents::kNormal) {
+        announcement_ha_events_ = AnnouncementHaEvents::kWaitForRequest;
+    }
+    ha_run_started_ = false;
+}
+
+bool Satellite::IgnoreHaEventAfterAnnouncement(int event_type) {
+    if (announcement_ha_events_ == AnnouncementHaEvents::kNormal) return false;
+
+    if (!is_streaming_audio_) {
+        // The cancelled run may start or finish on HA after playback takes over.
+        if (event_type == kEvtRunStart) {
+            announcement_ha_events_ = AnnouncementHaEvents::kWaitForRunStart;
+        } else if (event_type == kEvtRunEnd) {
+            announcement_ha_events_ = AnnouncementHaEvents::kWaitForRequest;
+        }
+        return true;
+    }
+
+    // HA finishes the previous run before announcing the next RUN_START. A
+    // cancelled request that never started need not send RUN_END at all.
+    if (announcement_ha_events_ == AnnouncementHaEvents::kWaitForRunStart &&
+        event_type != kEvtRunStart) {
+        if (event_type == kEvtRunEnd) {
+            announcement_ha_events_ = AnnouncementHaEvents::kWaitForRequest;
+        }
+        return true;
+    }
+    announcement_ha_events_ = AnnouncementHaEvents::kNormal;
+    return false;
+}
+
 void Satellite::OnVoiceEvent(
     int event_type,
     const std::vector<std::pair<std::string, std::string>>& data) {
+    if (IgnoreHaEventAfterAnnouncement(event_type)) return;
     // An event (including RUN_START) may arrive after the settle path disarmed
     // the previous deadline. Restore protection for an active HA turn, rather
     // than requiring the old watchdog to still be armed. Local voice and
@@ -741,6 +794,7 @@ void Satellite::OnVoiceEvent(
     }
     switch (event_type) {
         case kEvtRunStart:
+            ha_run_started_ = true;
             LVA_LOGD(kTag, "RUN_START");
             // Some pipelines deliver a TTS URL here; capture if present.
             for (const auto& [k, v] : data) {
@@ -825,6 +879,8 @@ void Satellite::OnVoiceEvent(
             if (state_.preferences.thinking_sound != 0 &&
                 announce_player_ != nullptr) {
                 LVA_LOGI(kTag, "playing thinking sound");
+                wake_sound_pending_ = false;
+                wake_sound_pending_ = false;
                 announce_player_->Play(kThinkingSoundPath, {});
             }
             break;
@@ -857,6 +913,7 @@ void Satellite::OnVoiceEvent(
             break;
 
         case kEvtRunEnd:
+            ha_run_started_ = false;
             if (!pipeline_active_) {
                 LVA_LOGD(kTag, "ignoring RUN_END for an inactive pipeline");
                 break;
@@ -891,10 +948,14 @@ void Satellite::OnVoiceEvent(
 
 void Satellite::OnLoopTick() {
     PollWakeConfiguration();
-    if (pending_wake_.load(std::memory_order_acquire)) {
-        const PendingWake snap = pending_wake_data_;
-        pending_wake_.store(false, std::memory_order_relaxed);
-        StartPipeline(WakeWordPhraseFor(snap.model_id));
+    std::optional<PendingWake> wake;
+    {
+        std::lock_guard<std::mutex> lock(pending_wake_mutex_);
+        wake.swap(pending_wake_);
+    }
+    if (wake) {
+        StartPipeline(WakeWordPhraseFor(wake->model_id), wake->capture_position,
+                      wake->detected_at);
     }
 
     if (pending_stop_.exchange(false, std::memory_order_acq_rel)) {
@@ -991,7 +1052,14 @@ void Satellite::OnDisconnected() {
     next_wake_configuration_.reset();
     deferred_configuration_request_.reset();
     LVA_LOGI(kTag, "HA disconnected — resetting pipeline state");
+    ha_run_started_ = false;
+    announcement_ha_events_ = AnnouncementHaEvents::kNormal;
     StopAudioStreaming();
+    mic_ring_.KeepLatest(0);
+    {
+        std::lock_guard<std::mutex> lock(pending_wake_mutex_);
+        pending_wake_.reset();
+    }
     DisarmHaWatchdog();
     CancelLocalTurn();
     StopTimerRing();
@@ -1014,7 +1082,11 @@ void Satellite::OnMicMuted() {
     const bool was_waking = wake_sound_pending_.exchange(false, std::memory_order_acq_rel);
     const bool was_settling = continue_listen_at_ns_.exchange(0, std::memory_order_acq_rel) != 0;
     const bool was_local_listening = local_phase_ == LocalPhase::kListening;
-    pending_wake_.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(pending_wake_mutex_);
+        pending_wake_.reset();
+    }
+    mic_ring_.KeepLatest(0);
     pending_stop_.store(false, std::memory_order_release);
     StopAudioStreaming();
     continue_conversation_ = false;

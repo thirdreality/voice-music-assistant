@@ -7,6 +7,7 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <google/protobuf/message_lite.h>
 #include <map>
@@ -73,8 +74,10 @@ class Satellite {
     bool IsIdle() const;
 
    private:
-    void StartPipeline(const std::string& wake_word_phrase);
-    void OpenStreamToHa(const std::string& wake_word_phrase, bool chime_played = false);
+    void StartPipeline(const std::string& wake_word_phrase,
+                       std::size_t capture_position,
+                       std::chrono::steady_clock::time_point detected_at);
+    void OpenStreamToHa(const std::string& wake_word_phrase);
     std::string WakeWordPhraseFor(const std::string& model_id) const;
     void StopAudioStreaming();
     // Open the mic and ask HA to start listening (continued conversation).
@@ -82,6 +85,8 @@ class Satellite {
     // True if scheduled now or already waiting for the settle timer.
     bool ScheduleContinuedListening(const char* reason);
     void PumpAudioToHa();
+    void DiscardHaEventsForAnnouncement();
+    bool IgnoreHaEventAfterAnnouncement(int event_type);
     void OnVoiceEvent(int event_type,
                       const std::vector<std::pair<std::string, std::string>>& data);
     void PlayTts();
@@ -130,6 +135,8 @@ class Satellite {
     struct PendingWake {
         std::string model_id;
         float       prob = 0.0f;
+        std::size_t capture_position = 0;
+        std::chrono::steady_clock::time_point detected_at{};
     };
 
     lva::audio::IAudioPlayer* music_player_;
@@ -139,8 +146,12 @@ class Satellite {
     lva::audio::WakeWordEngine& engine_;
     lva::audio::IAudioPlayer*   announce_player_ = nullptr;
 
-    std::atomic<bool> pending_wake_{false};
-    PendingWake       pending_wake_data_;
+    // Primary and shadow detectors can report concurrently. Keep the first
+    // detection and its audio marker together until the main loop takes it.
+    std::mutex pending_wake_mutex_;
+    std::optional<PendingWake> pending_wake_;
+    std::chrono::steady_clock::time_point wake_detected_at_{};
+    bool first_audio_pending_ = false;
 
     std::atomic<bool> pending_stop_{false};
 
@@ -166,6 +177,9 @@ class Satellite {
     std::chrono::steady_clock::time_point ha_wait_deadline_{};
     std::chrono::steady_clock::time_point ha_last_audio_at_{};
     bool ha_user_speaking_ = false;  // main thread; HA VAD_START to VAD_END
+    bool ha_run_started_ = false;
+    enum class AnnouncementHaEvents { kNormal, kWaitForRequest, kWaitForRunStart };
+    AnnouncementHaEvents announcement_ha_events_ = AnnouncementHaEvents::kNormal;
 
     bool                                  timer_ringing_ = false;
     std::chrono::steady_clock::time_point timer_ring_start_{};

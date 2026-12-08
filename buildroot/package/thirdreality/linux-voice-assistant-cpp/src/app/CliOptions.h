@@ -16,6 +16,7 @@ struct CliOptions {
     std::filesystem::path preferences_file = "/data/conf/sound.json";
     std::string wakeword_type = "micro";  // "micro" or "open"
     std::string wakeword_models = "okay_nabu";
+    int wake_pre_roll_ms = 200;  // HA command audio preceding detection, 0-2000
 
     std::string capture_backend = "alsa";
     std::string capture_alsa_device = "hw:0,4";
