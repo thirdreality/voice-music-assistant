@@ -17,6 +17,8 @@ enum class LedState {
 };
 
 void Show(LedState state);
+// True from Listening until the voice turn ends; the music lights hold back.
+bool VoiceLightActive();
 void ShowAnimations(bool to_idle, const std::vector<std::string>& paths);
 
 // Brief volume feedback, coalesced/throttled on the background worker.

@@ -363,6 +363,7 @@ class LedColorController {
         std::lock_guard<std::mutex> lock(mu_);
         playing_ = false;
         sysfs_mode_ = false;
+        if (lva::tr::VoiceLightActive()) return;
         SendLedIdle();
         WriteRgb(0, 0, 0);
     }
@@ -423,7 +424,7 @@ class LedColorController {
             pending_loudness_.load(std::memory_order_relaxed);
 
         std::lock_guard<std::mutex> lock(mu_);
-        if (!playing_ || led_disabled_) return;
+        if (!playing_ || led_disabled_ || lva::tr::VoiceLightActive()) return;
 
         const std::int64_t now = NowUs();
         if (suppress_until_ > 0 && now >= suppress_until_) {
@@ -473,6 +474,7 @@ class LedColorController {
     }
 
     void StartBreathing() {
+        if (lva::tr::VoiceLightActive()) return;
         static constexpr const char* kPath = "/tmp/sendspin_breath.animation";
         FILE* f = std::fopen(kPath, "w");
         if (f == nullptr) return;
