@@ -174,7 +174,7 @@ void Satellite::ProcessStopDetected() {
         LVA_LOGI(kTag, "stop word → stopping TTS");
         continue_conversation_ = false;
         continue_listen_at_ns_.store(0, std::memory_order_relaxed);
-        announce_player_->Stop();
+        StopForeground();
         if (speech_active_) {
             FinishSpeech(false);
         } else {
@@ -230,33 +230,46 @@ bool Satellite::AbortSpeechIfSpeaking() {
     LVA_LOGI(kTag, "tap during speech → stopping speech");
     continue_conversation_ = false;
     continue_listen_at_ns_.store(0, std::memory_order_relaxed);
-    announce_player_->Stop();
+    StopForeground();
     FinishSpeech(false);
     return true;
 }
 
+bool Satellite::PlayForeground(const std::string& media, std::function<void(bool)> done) {
+    const auto playback = ++foreground_playback_;
+    if (!done) return announce_player_->Play(media);
+    return announce_player_->Play(media, [this, playback, done = std::move(done)](bool ok) {
+        if (playback != foreground_playback_) return;
+        ++foreground_playback_;
+        done(ok);
+    });
+}
+
+void Satellite::StopForeground() {
+    ++foreground_playback_;
+    announce_player_->Stop();
+}
+
 void Satellite::PrepareForMediaAnnouncement() {
-    if (timer_ringing_) {
-        StopTimerRing();
-    }
-    if (wake_sound_pending_.exchange(false, std::memory_order_acq_rel)) {
-        if (announce_player_ != nullptr) announce_player_->Stop();
-        if (LocalVoiceEnabled()) {
-            CancelLocalTurn();
-            pipeline_active_ = false;
-            Unduck();
-            lva::tr::Show(lva::tr::LedState::Idle);
-        } else {
-            DiscardHaEventsForAnnouncement();
-            ResetHaPipeline("media announcement during wake");
-        }
+    if (timer_ringing_) StopTimerRing();
+    const bool waking = wake_sound_pending_.exchange(false, std::memory_order_acq_rel);
+    if (waking && announce_player_) StopForeground();
+    if (is_streaming_audio_ || ha_run_started_) {
+        // RUN_START..RUN_END includes the wait for transcription/intent after
+        // VAD_END, even though the microphone stream is already closed.
+        DiscardHaEventsForAnnouncement();
+        ResetHaPipeline("announcement replacing HA run");
+    } else if (waking || local_phase_ != LocalPhase::kIdle || continue_listen_at_ns_ != 0) {
+        CancelLocalTurn();
+        continue_conversation_ = false;
+        FinishLocalTurn();
     }
     if (!speech_active_ || announce_player_ == nullptr) return;
 
     LVA_LOGI(kTag, "media announcement replacing speech");
     continue_conversation_ = false;
     continue_listen_at_ns_.store(0, std::memory_order_relaxed);
-    announce_player_->Stop();
+    StopForeground();
     FinishSpeech(false);
 }
 
@@ -319,7 +332,7 @@ void Satellite::StartPipeline(const PendingWake& wake) {
                      "wake during speech -> stopping speech and restarting");
             continue_conversation_ = false;
             continue_listen_at_ns_.store(0, std::memory_order_relaxed);
-            announce_player_->Stop();
+            StopForeground();
             FinishSpeech(false);
         } else {
             LVA_LOGD(kTag, "wake during active pipeline; ignoring");
@@ -402,7 +415,7 @@ void Satellite::StartPipeline(const PendingWake& wake) {
 
     // Play the wake chime even if HA is unavailable and the turn was reset.
     wake_sound_pending_ = pipeline_active_.load(std::memory_order_relaxed);
-    const bool started = announce_player_->Play(kWakeupSoundPath, [this, local_voice](bool ok) {
+    const bool started = PlayForeground(kWakeupSoundPath, [this, local_voice](bool ok) {
         if (!wake_sound_pending_.exchange(false, std::memory_order_acq_rel)) return;
         if (!ok) LVA_LOGW(kTag, "wake sound failed; continuing voice without chime");
         if (local_voice && pipeline_active_) BeginLocalListening(ok);
@@ -625,7 +638,7 @@ void Satellite::PlayTts() {
     if (timer_ringing_) StopTimerRing();
     continue_listen_at_ns_.store(0, std::memory_order_relaxed);
     speech_active_ = true;
-    if (!announce_player_->Play(tts_url_, [this](bool ok) {
+    if (!PlayForeground(tts_url_, [this](bool ok) {
         if (!ok) LVA_LOGW(kTag, "TTS playback failed asynchronously");
         FinishSpeech(ok);
     })) {
@@ -672,19 +685,8 @@ void Satellite::PlayAnnounce(const std::string& media_id,
 
     PrepareForMediaAnnouncement();
     CancelLocalTurn();
-    announce_player_->Stop();
+    StopForeground();
     continue_listen_at_ns_.store(0, std::memory_order_relaxed);
-    if (is_streaming_audio_) {
-        DiscardHaEventsForAnnouncement();
-        StopAudioStreaming();
-        if (state_.broadcast) {
-            ::VoiceAssistantRequest req;
-            req.set_start(false);
-            state_.broadcast(lva::proto::kIdVoiceAssistantRequest, req);
-        }
-    }
-
-    if (timer_ringing_) StopTimerRing();
     pipeline_active_ = true;
     DisarmHaWatchdog();
     Duck();
@@ -720,7 +722,7 @@ void Satellite::PlayAnnouncementMedia(const std::string& media_id,
                      preannounce_media_id.c_str());
         }
         lva::tr::Show(lva::tr::LedState::Speaking);
-        if (!announce_player_->Play(media_id, [this](bool ok) {
+        if (!PlayForeground(media_id, [this](bool ok) {
             if (!ok) LVA_LOGW(kTag, "announcement playback failed asynchronously");
             FinishSpeech(ok);
         })) {
@@ -731,7 +733,7 @@ void Satellite::PlayAnnouncementMedia(const std::string& media_id,
     };
 
     if (!preannounce_media_id.empty()) {
-        if (!announce_player_->Play(preannounce_media_id,
+        if (!PlayForeground(preannounce_media_id,
                                     play_main)) {
             // Keep the local callable for synchronous failure: Play() does
             // not invoke its callback when it returns false.
@@ -762,10 +764,18 @@ void Satellite::Unduck() {
 
 void Satellite::StartTimerRing(const std::string& timer_id) {
     if (timer_ringing_) return;  // already ringing
+    if (wake_sound_pending_.exchange(false, std::memory_order_acq_rel) && LocalVoiceEnabled()) {
+        // Local listening starts from the chime completion. Replacing the chime
+        // also cancels its pending capture and permits an immediate new wake.
+        CancelLocalTurn();
+        continue_conversation_ = false;
+        FinishLocalTurn();
+        refractory_until_ns_.store(0, std::memory_order_relaxed);
+    }
     if (speech_active_ && announce_player_ != nullptr) {
         continue_conversation_ = false;
         continue_listen_at_ns_.store(0, std::memory_order_relaxed);
-        announce_player_->Stop();
+        StopForeground();
         FinishSpeech(false);
     }
     ringing_timer_id_ = timer_id;
@@ -773,7 +783,7 @@ void Satellite::StartTimerRing(const std::string& timer_id) {
     timer_ring_start_ = std::chrono::steady_clock::now();
     LVA_LOGI(kTag, "TIMER_FINISHED — ringing (timer_id=%s)", ringing_timer_id_.c_str());
     if (announce_player_ != nullptr) {
-        if (!announce_player_->Play(kTimerFinishedSoundPath, [this](bool ok) {
+        if (!PlayForeground(kTimerFinishedSoundPath, [this](bool ok) {
             OnTimerSoundEof(ok);
         })) {
             LVA_LOGW(kTag, "timer sound failed; stopping ring");
@@ -790,7 +800,7 @@ void Satellite::StopTimerRing() {
     timer_ringing_ = false;
     ringing_timer_id_.clear();
     if (announce_player_ != nullptr) {
-        announce_player_->Stop();
+        StopForeground();
     }
     Unduck();
     lva::tr::ShowTimerRinging(false);
@@ -813,7 +823,7 @@ void Satellite::OnTimerSoundEof(bool success) {
         return;
     }
     if (announce_player_ != nullptr) {
-        if (!announce_player_->Play(kTimerFinishedSoundPath, [this](bool ok) {
+        if (!PlayForeground(kTimerFinishedSoundPath, [this](bool ok) {
             OnTimerSoundEof(ok);
         })) {
             LVA_LOGW(kTag, "timer sound replay failed; stopping ring");
@@ -846,8 +856,14 @@ bool Satellite::IgnoreHaEventAfterAnnouncement(int event_type) {
 
     // HA finishes the previous run before announcing the next RUN_START. A
     // cancelled request that never started need not send RUN_END at all.
-    if (announcement_ha_events_ == AnnouncementHaEvents::kWaitForRunStart &&
-        event_type != kEvtRunStart) {
+    if (event_type != kEvtRunStart) {
+        // Wake verification can accept/reject a new request before RUN_START.
+        if (announcement_ha_events_ == AnnouncementHaEvents::kWaitForRequest &&
+            wake_verification_deadline_ != std::chrono::steady_clock::time_point{} &&
+            (event_type == ::VOICE_ASSISTANT_WAKE_WORD_END ||
+             event_type == ::VOICE_ASSISTANT_WAKE_WORD_REJECTED || event_type == kEvtError)) {
+            return false;
+        }
         if (event_type == kEvtRunEnd) {
             announcement_ha_events_ = AnnouncementHaEvents::kWaitForRequest;
         }
@@ -972,8 +988,7 @@ void Satellite::OnVoiceEvent(
                 announce_player_ != nullptr) {
                 LVA_LOGI(kTag, "playing thinking sound");
                 wake_sound_pending_ = false;
-                wake_sound_pending_ = false;
-                announce_player_->Play(kThinkingSoundPath, {});
+                PlayForeground(kThinkingSoundPath, {});
             }
             break;
 
@@ -1170,7 +1185,7 @@ void Satellite::OnDisconnected() {
     continue_listen_at_ns_.store(0, std::memory_order_relaxed);
     Unduck();
     lva::tr::Show(lva::tr::LedState::Idle);
-    if (announce_player_) announce_player_->Stop();
+    if (announce_player_) StopForeground();
     if (music_player_) music_player_->Stop();
     tts_url_.clear();
     tts_played_ = false;
@@ -1221,7 +1236,7 @@ void Satellite::EnableLocalVoice(LocalVoiceConfig cfg) {
 
 void Satellite::StopLocalVoice() {
     if (pending_tts_ || !tts_playback_path_.empty()) {
-        if (announce_player_) announce_player_->Stop();
+        if (announce_player_) StopForeground();
         speech_active_ = false;
     }
     CancelLocalTurn();
@@ -1257,7 +1272,7 @@ void Satellite::PollLocalVoice() {
         lva::tr::Show(lva::tr::LedState::Thinking);
         if (state_.preferences.thinking_sound != 0 &&
             announce_player_ != nullptr) {
-            announce_player_->Play(kThinkingSoundPath, {});
+            PlayForeground(kThinkingSoundPath, {});
         }
         SendConversationRequest(*text);
         return;
@@ -1441,7 +1456,7 @@ void Satellite::SpeakLocal(const std::string& text) {
         return;
     }
     if (timer_ringing_) StopTimerRing();
-    announce_player_->Stop();  // Stop the thinking sound before synthesis.
+    StopForeground();  // Stop the thinking sound before synthesis.
     CancelLocalTts();
     continue_listen_at_ns_.store(0, std::memory_order_relaxed);
     const auto generation = local_.tts->Submit(text);

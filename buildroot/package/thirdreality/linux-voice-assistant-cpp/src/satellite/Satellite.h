@@ -101,6 +101,8 @@ class Satellite {
                       const std::vector<std::pair<std::string, std::string>>& data);
     void PlayTts();
     void FinishSpeech(bool success);
+    bool PlayForeground(const std::string& media, std::function<void(bool)> done = {});
+    void StopForeground();
     void PlayAnnounce(const std::string& media_id,
                       const std::string& preannounce_media_id,
                       const std::string& text,
@@ -170,6 +172,7 @@ class Satellite {
     std::atomic<bool> wake_sound_pending_{false};
     std::atomic<bool> tap_started_during_speech_{false};
     std::atomic<bool> tap_down_pending_{false};
+    std::uint64_t foreground_playback_ = 0;  // main loop, including player completions
     std::string tts_url_;
     bool   tts_played_         = false;
     std::string active_wake_phrase_;
