@@ -393,6 +393,9 @@ void Satellite::StartPipeline(const PendingWake& wake) {
         const auto frames = retained.samples / channels;
         LVA_LOGD(kTag, "wake audio retained: %zu samples (%.0f ms), pre-roll=%d ms",
                  frames, static_cast<double>(frames) / kSamplesPerMs, pre_roll_ms);
+        LVA_LOGD(kTag, "wake PCM: aligned=%d channels=%zu prefix_frames=%zu post_wake_frames=%zu",
+                 wake.aligned_capture_position, channels, retained.pre_roll_samples / channels,
+                 frames - retained.pre_roll_samples / channels);
     }
     if (wake_audio_bytes == 0) {
         lva::tr::Show(lva::tr::LedState::Listening);
@@ -418,7 +421,9 @@ void Satellite::StartPipeline(const PendingWake& wake) {
     const bool started = PlayForeground(kWakeupSoundPath, [this, local_voice](bool ok) {
         if (!wake_sound_pending_.exchange(false, std::memory_order_acq_rel)) return;
         if (!ok) LVA_LOGW(kTag, "wake sound failed; continuing voice without chime");
-        if (local_voice && pipeline_active_) BeginLocalListening(ok);
+        // Audio recorded while this submitted chime was playing still belongs
+        // to the user, including when the decoder reports a late failure.
+        if (local_voice && pipeline_active_) BeginLocalListening(true);
     });
     if (!started) {
         LVA_LOGW(kTag, "wake sound failed; continuing voice without chime");

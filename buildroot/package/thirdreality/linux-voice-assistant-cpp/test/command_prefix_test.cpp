@@ -1,0 +1,121 @@
+#include "audio/IAudioPlayer.h"
+#include "audio/ISpeechToText.h"
+#include "audio/PcmRingBuffer.h"
+#include "audio/WakeWordEngine.h"
+#include "protocol/proto_ids.h"
+#include "satellite/LocalStt.h"
+#include "satellite/Satellite.h"
+#include "state/ServerState.h"
+#include "api.pb.h"
+#include <chrono>
+#include <iostream>
+#include <stdexcept>
+#include <utility>
+
+using namespace lva;
+
+static void Require(bool ok, const char* message) {
+    if (!ok) throw std::runtime_error(message);
+}
+
+class Player final : public audio::IAudioPlayer {
+public:
+    DoneCallback pending;
+    bool Play(const std::string&, DoneCallback callback) override { pending = std::move(callback); return true; }
+    void Stop() override { pending = {}; }
+    void Pause() override {}
+    void Resume() override {}
+    void SetGain(double) override {}
+    audio::PlayerState State() const override { return audio::PlayerState::kIdle; }
+    void SetStateChangedCallback(StateChangedCallback) override {}
+};
+
+static void CheckHaPrefix(bool verify, bool play_music) {
+    state::ServerState state;
+    audio::PcmRingBuffer mic(64000, audio::PcmRingBuffer::Channels::kStereo), wake(16000);
+    audio::WakeWordEngine engine(wake);
+    Player announce, music;
+    satellite::Satellite sat(state, mic, engine, &announce, music, {}, [=] { return play_music; });
+    std::vector<std::int16_t> pcm;
+    for (int i = 0; i < 32000; ++i) {
+        pcm.push_back(static_cast<std::int16_t>(i+1));
+        pcm.push_back(static_cast<std::int16_t>(-i-1));
+    }
+    const std::size_t marker = 31000;
+    mic.Write(pcm.data(), pcm.size());
+    state.has_voice_client = [] { return true; };
+    state.wants_wake_word_audio = [=] { return verify; };
+    state.wake_pre_roll_ms = 200;
+    std::string speech, raw;
+    unsigned prefix = 0;
+    state.broadcast = [&](auto id, const auto& msg) {
+        if (id == proto::kIdVoiceAssistantRequest) {
+            const auto& req = static_cast<const ::VoiceAssistantRequest&>(msg);
+            Require(req.audio_settings().volume_multiplier() == 1.f, "stream gain");
+            prefix = req.wake_word_audio_bytes();
+            Require(prefix == req.wake_word_audio_bytes2(), "unaligned verification prefix");
+        } else if (id == proto::kIdVoiceAssistantAudio) {
+            const auto& audio = static_cast<const ::VoiceAssistantAudio&>(msg);
+            speech += audio.data(); raw += audio.data2();
+        }
+        return true;
+    };
+    sat.OnWakeDetected("fixture", .9f, marker * 2);
+    sat.OnLoopTick();
+    Require(!speech.empty(), "missing first packet while chime is pending");
+    for (int i=0; i<20; ++i) sat.OnLoopTick();
+    const std::size_t history = verify && !play_music ? 24000 : 3200;
+    Require(prefix == (verify && !play_music ? history * 2 : 0), "prefix length");
+    std::string expected_speech, expected_raw;
+    for (std::size_t f=marker-history; f<pcm.size()/2; ++f) {
+        expected_speech.append(reinterpret_cast<const char*>(&pcm[f*2]),2);
+        expected_raw.append(reinterpret_cast<const char*>(&pcm[f*2+1]),2);
+    }
+    Require(speech == expected_speech && raw == expected_raw, "missing or reordered first syllable samples");
+}
+
+class CaptureStt final : public audio::ISpeechToText {
+public:
+    std::atomic<bool> marker{false};
+    bool Start() override { return true; }
+    void Stop() override {}
+    void AcceptWaveform(const std::int16_t* pcm, std::size_t n) override {
+        for (std::size_t i=0; i<n; ++i) if (pcm[i] == 12345) marker.store(true);
+    }
+    void InputFinished() override {}
+    bool IsFinal() const override { return false; }
+    std::string Result() const override { return {}; }
+    void Reset() override {}
+};
+
+static void CheckLocalPrefix(bool chime_ok) {
+    state::ServerState state;
+    audio::PcmRingBuffer mic(32000), wake(32000), tap(32000);
+    audio::WakeWordEngine engine(wake);
+    Player announce, music;
+    auto listener = std::make_unique<CaptureStt>();
+    auto* captured = listener.get();
+    satellite::LocalStt stt(std::move(listener), tap, {});
+    satellite::Satellite sat(state, mic, engine, &announce, music, {});
+    stt.Start();
+    for (int i=0; !stt.Ready() && i<200; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    Require(stt.Ready(), "STT not ready");
+    sat.EnableLocalVoice({.stt=&stt});
+    sat.OnWakeDetected("fixture", .9f);
+    sat.OnLoopTick();
+    Require(bool(announce.pending), "no submitted chime");
+    std::vector<std::int16_t> word(1600, 12345);
+    tap.Write(word.data(), word.size());
+    std::exchange(announce.pending, {})(chime_ok);
+    for (int i=0; !captured->marker.load() && i<200; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    Require(captured->marker.load(), "prefix was discarded after chime completion");
+}
+
+int main() {
+    CheckHaPrefix(false, false);
+    CheckHaPrefix(true, false);
+    CheckHaPrefix(true, true);
+    CheckLocalPrefix(false);
+    CheckLocalPrefix(true);
+    std::cout << "PASS exact first PCM, paired channels, verification/bypass and late chime failure\n";
+}
