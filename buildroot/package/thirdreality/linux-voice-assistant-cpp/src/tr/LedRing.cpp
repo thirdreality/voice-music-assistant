@@ -1,3 +1,4 @@
+#include <atomic>
 #include "tr/LedRing.h"
 
 #include <string>
@@ -51,7 +52,14 @@ void ShowAnimations(bool to_idle, const std::vector<std::string>& paths) {
     QueueLedAnimation(to_idle, std::move(array_arg), false, false);
 }
 
+namespace {
+std::atomic<bool> g_voice_light{false};
+}  // namespace
+
+bool VoiceLightActive() { return g_voice_light.load(std::memory_order_relaxed); }
+
 void Show(LedState state) {
+    g_voice_light.store(!IsTerminal(state), std::memory_order_relaxed);
     const char* anim_name = AnimationFor(state);
     if (anim_name == nullptr) {
         LVA_LOGW(kTag, "unknown LED state");
