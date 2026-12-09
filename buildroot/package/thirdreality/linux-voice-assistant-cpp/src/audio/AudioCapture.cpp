@@ -99,6 +99,19 @@ bool AudioCapture::Start() {
     dropped_samples_  = 0;
     last_drop_log_at_ = 0;
 
+    if (opts_.backend == Backend::kAlsa) {
+        const auto valid_ref = [this](int ch) {
+            return ch == -1 || (ch >= 0 && static_cast<unsigned>(ch) < opts_.alsa_channels &&
+                                static_cast<unsigned>(ch) != opts_.mic_channel);
+        };
+        const auto [a, b] = opts_.ref_channels;
+        if (opts_.mic_channel >= opts_.alsa_channels || !valid_ref(a) || !valid_ref(b) ||
+            (b >= 0 && (a < 0 || a == b))) {
+            LVA_LOGE(kTag, "invalid ALSA mic/reference routing (%u, %d,%d for %u channels)",
+                     opts_.mic_channel, a, b, opts_.alsa_channels);
+            return false;
+        }
+    }
     if (opts_.afe) {
         const auto valid_ref = [](int channel) {
             return channel == -1 || channel == 2 || channel == 3;

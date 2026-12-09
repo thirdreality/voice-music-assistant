@@ -55,6 +55,30 @@ void TestDelaySumAndReset() {
     Check(output.wake == silence && output.speech == silence, "reset leaked old capture");
 }
 
+void TestMicFailoverDuringPlayback(SpatialMode mode) {
+    Config config;
+    config.mode = mode;
+    Frontend afe(config);
+    std::minstd_rand near_end(51), far_end(183);
+    PcmFrame primary{}, secondary{}, render{};
+    Output output;
+    for (int frame = 0; frame < 36; ++frame) {
+        for (std::size_t i = 0; i < primary.size(); ++i) {
+            const auto speech = static_cast<std::int16_t>(int(near_end() % 10001) - 5000);
+            primary[i] = frame < 12 || frame >= 24 ? speech : 0;
+            secondary[i] = frame < 24 ? speech : 0;
+            render[i] = static_cast<std::int16_t>(int(far_end() % 1001) - 500);
+        }
+        Check(afe.Process(primary, secondary, render, 0, output), "playback failover frame");
+        Check(output.playback_active, "playback guard unexpectedly expired");
+        // Allow mic-health debouncing, spatial/AEC latency and the crossfade.
+        if (frame == 23 || frame == 35) {
+            Check(Energy(output.reference_mic) > 1e6 && Energy(output.wake) > 1e6,
+                  "healthy microphone stayed silent after fallback changed");
+        }
+    }
+}
+
 void TestMvdrAndPlaybackHold() {
     Config config;
     Frontend afe(config);
@@ -182,6 +206,8 @@ void TestAutomaticGain() {
 int main() {
     try {
         TestDelaySumAndReset();
+        TestMicFailoverDuringPlayback(SpatialMode::kDelaySum);
+        TestMicFailoverDuringPlayback(SpatialMode::kMvdr);
         TestMvdrAndPlaybackHold();
         TestAecDryAlignment();
         TestEchoRejection();

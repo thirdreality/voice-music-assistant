@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
+#include <stdexcept>
 
 #include <sys/stat.h>
 
@@ -103,28 +104,14 @@ bool Application::SetupAudio() {
         cap_opts.test_capture_dir = cli.afe_test_capture_dir;
         cap_opts.test_capture_seconds = cli.afe_test_capture_seconds;
         // "a,b" / "a" / "" / "none"
-        std::array<int, 2> refs = {-1, -1};
-        if (cli.capture_afe != "legacy" || !cap_opts.test_capture_dir.empty()) {
-            try {
-                refs = lva::audio::ParseAfeReferences(cli.capture_ref_channels);
-            } catch (const std::exception& error) {
-                LVA_LOGE(kTag, "%s", error.what());
-                return false;
-            }
-        } else if (!cli.capture_ref_channels.empty() && cli.capture_ref_channels != "none") {
-            std::size_t comma = cli.capture_ref_channels.find(',');
-            try {
-                refs[0] = std::stoi(cli.capture_ref_channels.substr(0, comma));
-                if (comma != std::string::npos) {
-                    refs[1] = std::stoi(cli.capture_ref_channels.substr(comma + 1));
-                }
-            } catch (...) {
-                LVA_LOGW(kTag,
-                         "could not parse --capture-ref-channels '%s'; "
-                         "AEC disabled",
-                         cli.capture_ref_channels.c_str());
-                refs = {-1, -1};
-            }
+        std::array<int, 2> refs;
+        const bool legacy_routing = cli.capture_afe == "legacy" && cap_opts.test_capture_dir.empty();
+        try {
+            refs = lva::audio::ParseAfeReferences(cli.capture_ref_channels,
+                                                  legacy_routing ? cli.capture_mic_channel : -1);
+        } catch (const std::invalid_argument& error) {
+            LVA_LOGE(kTag, "--capture-ref-channels: %s", error.what());
+            return false;
         }
         cap_opts.ref_channels = refs;
         if (cli.capture_afe != "legacy") {

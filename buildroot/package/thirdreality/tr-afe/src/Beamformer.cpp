@@ -210,7 +210,10 @@ bool Beamformer::Process(const FloatFrame& primary, const FloatFrame& secondary,
     const float desired_mix = use_beam ? 1.f : 0.f;
     const float next_mix = freeze && pair_usable
                                ? mix_ : std::clamp(desired_mix, mix_ - 1.f, mix_ + 0.25f);
-    const float next_reference_mix = primary_usable ? (freeze ? reference_mix_ : 0.f) : 1.f;
+    // Freeze steering between healthy microphones only. A channel that
+    // failed since the last frame must not remain the fallback reference.
+    const float next_reference_mix = freeze && pair_usable ? reference_mix_
+                                                            : (primary_usable ? 0.f : 1.f);
     for (int i = 0; i < kHop; ++i) {
         const float fraction = static_cast<float>(i + 1) / kHop;
         const float rm = reference_mix_ + (next_reference_mix - reference_mix_) * fraction;
