@@ -38,6 +38,8 @@ class WakeWordEngine {
     void SetActiveModels(std::vector<std::shared_ptr<MicroWakeWord>> new_models);
     void SetActiveOpenModels(std::vector<std::shared_ptr<OpenWakeWord>> new_models);
 
+    void DiscardCaptureHistory();
+
     void SetDetectionCallback(DetectionCallback cb);
 
     bool Start();
@@ -71,6 +73,7 @@ class WakeWordEngine {
 
     DetectionCallback on_detected_;
     std::mutex        cb_mtx_;
+    std::atomic<bool> discard_history_{false};
 
     std::thread       thread_;
     std::atomic<bool> running_{false};

@@ -1176,7 +1176,7 @@ void Satellite::OnDisconnected() {
     tts_played_ = false;
 }
 
-void Satellite::OnMicMuted() {
+void Satellite::CancelMicrophoneInput() {
     const bool was_streaming = is_streaming_audio_.load(std::memory_order_relaxed);
     const bool was_waking = wake_sound_pending_.exchange(false, std::memory_order_acq_rel);
     const bool was_settling = continue_listen_at_ns_.exchange(0, std::memory_order_acq_rel) != 0;

@@ -10,7 +10,9 @@
 #include <optional>
 
 #include "app/Application.h"
+#include "audio/AudioCapture.h"
 #include "audio/LibMpvPlayer.h"
+#include "audio/WakeWordEngine.h"
 #include "entities/EventEntity.h"
 #include "entities/MediaPlayerEntity.h"
 #include "entities/NetworkSwitchEntity.h"
@@ -37,6 +39,12 @@ void Application::OnPeriodicTick() {
         stt_model_downloader->RequestCancelAutomatic();
     music_player->PollDrain();
     announce_player->PollDrain();
+    if (audio_capture->Interrupted()) {
+        wakeword_engine->DiscardCaptureHistory();
+        linear_wakeword_engine->DiscardCaptureHistory();
+        satellite->CancelMicrophoneInput();
+        audio_capture->AcknowledgeInterruption();
+    }
     satellite->OnLoopTick();
     server->PollTimeSync();
     mic_mute_gpio->Poll();

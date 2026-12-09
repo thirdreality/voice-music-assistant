@@ -26,7 +26,7 @@ inline std::atomic<bool> g_speaker_playing{false};
 class AudioCapture {
    public:
     enum class Backend {
-        kPulse,   // libpulse-simple from default source (legacy)
+        kPulse,   // PulseAudio source
         kAlsa,    // alsa-lib direct (required for hardware-loopback AEC)
     };
 
@@ -79,6 +79,10 @@ class AudioCapture {
 
     void Stop();
 
+    // Main loop handles the gap on its consumers before recording resumes.
+    bool Interrupted() const { return interrupted_.load(std::memory_order_acquire); }
+    void AcknowledgeInterruption() { interrupted_.store(false, std::memory_order_release); }
+
     bool IsRunning() const noexcept {
         return running_.load(std::memory_order_relaxed);
     }
@@ -88,6 +92,8 @@ class AudioCapture {
     }
 
    private:
+    void CaptureLoop();
+    bool OpenAlsa();
     void ThreadLoopPulse();
     void ThreadLoopAlsa();
 
@@ -109,10 +115,11 @@ class AudioCapture {
 
     const std::atomic<bool>* mic_muted_ptr_ = nullptr;
 
-    void*                    pa_handle_  = nullptr;
     void*                    alsa_handle_ = nullptr;
 
     std::thread              thread_;
+    std::atomic<bool>        interrupted_{false};
+    bool                     read_frames_ = false;
     std::atomic<bool>        running_{false};
     std::atomic<bool>        stop_requested_{false};
     std::atomic<std::uint64_t> samples_captured_{0};

@@ -6,7 +6,7 @@
 #   - netmonitor       (local Wi-Fi/IP state monitor)
 #   - voice-assistant  (/usr/bin/linux-voice-assistant-cpp, includes the
 #                       Sendspin music player)
-#   - pulseaudio       (reboot device if it dies)
+#   - pulseaudio       (restart the audio daemon if it dies)
 #
 # Usage:
 #   S99ha-speaker start|stop|restart
@@ -105,6 +105,7 @@ stop_voice_assistant() (
 # ---------------------------------------------------------------------------
 
 monitor_loop() {
+    local pulse_retry_ticks=0 pulse_backoff=1
     while true; do
         if [ ! -f /data/first_wifi_connected ] && [ -f "$NTP_DONE" ] && wifi_local_ready; then
             touch /data/first_wifi_connected
@@ -125,11 +126,16 @@ monitor_loop() {
         fi
 
         # 3. pulseaudio
-        if ! pidof pulseaudio > /dev/null 2>&1; then
-            echo "[$(date '+%Y-%m-%d %H:%M:%S')] pulseaudio died, rebooting..."
-            sync
-            sleep 3
-            reboot -f
+        if pidof pulseaudio >/dev/null 2>&1; then
+            pulse_retry_ticks=0
+            pulse_backoff=1
+        elif [ "$pulse_retry_ticks" -gt 0 ]; then
+            pulse_retry_ticks=$((pulse_retry_ticks - 1))
+        else
+            echo "[$(date '+%Y-%m-%d %H:%M:%S')] pulseaudio unavailable, restarting audio service..."
+            /etc/init.d/S50pulseaudio start
+            pulse_retry_ticks=$((pulse_backoff - 1))
+            [ "$pulse_backoff" -ge 4 ] || pulse_backoff=$((pulse_backoff * 2))
         fi
 
         sleep $CHECK_INTERVAL

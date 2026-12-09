@@ -1,12 +1,14 @@
 #include "audio/AudioCapture.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cstring>
 #include <vector>
 
 #include <alsa/asoundlib.h>
 #include <pulse/error.h>
 #include <pulse/sample.h>
-#include <pulse/simple.h>
+#include <pulse/pulseaudio.h>
 
 #include "audio/AfeTestCapture.h"
 #include "audio/PcmRingBuffer.h"
@@ -22,6 +24,8 @@ constexpr unsigned    kSampleRate  = 16'000;
 constexpr unsigned    kMonoChannels = 1;
 constexpr const char* kClientName  = "linux-voice-assistant-cpp";
 constexpr const char* kStreamName  = "wake-word capture";
+constexpr auto kInputTimeout = std::chrono::seconds(2);
+using Clock = std::chrono::steady_clock;
 
 }  // namespace
 
@@ -118,148 +122,144 @@ bool AudioCapture::Start() {
         processor_ = bypass_processor_.get();
     }
 
-    if (opts_.backend == Backend::kAlsa) {
-        snd_pcm_t* pcm = nullptr;
-        int rc = ::snd_pcm_open(&pcm, opts_.alsa_device.c_str(),
-                                SND_PCM_STREAM_CAPTURE, 0);
-        if (rc < 0) {
-            LVA_LOGE(kTag, "snd_pcm_open(%s) failed: %s",
-                     opts_.alsa_device.c_str(), ::snd_strerror(rc));
-            return false;
-        }
+    // A requested QA take must report a setup failure to its caller.
+    if (!opts_.test_capture_dir.empty() && !OpenAlsa()) return false;
+    interrupted_.store(false, std::memory_order_relaxed);
+    running_.store(true, std::memory_order_relaxed);
+    thread_ = std::thread(&AudioCapture::CaptureLoop, this);
+    return true;
+}
 
-        snd_pcm_hw_params_t* hw = nullptr;
-        snd_pcm_hw_params_alloca(&hw);
-
-        if ((rc = ::snd_pcm_hw_params_any(pcm, hw)) < 0) {
-            LVA_LOGE(kTag, "hw_params_any: %s", ::snd_strerror(rc));
-            ::snd_pcm_close(pcm); return false;
-        }
-        if ((rc = ::snd_pcm_hw_params_set_access(
-                 pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED)) < 0) {
-            LVA_LOGE(kTag, "set_access: %s", ::snd_strerror(rc));
-            ::snd_pcm_close(pcm); return false;
-        }
-        if ((rc = ::snd_pcm_hw_params_set_format(
-                 pcm, hw, SND_PCM_FORMAT_S16_LE)) < 0) {
-            LVA_LOGE(kTag, "set_format S16_LE: %s", ::snd_strerror(rc));
-            ::snd_pcm_close(pcm); return false;
-        }
-        if ((rc = ::snd_pcm_hw_params_set_channels(
-                 pcm, hw, opts_.alsa_channels)) < 0) {
-            LVA_LOGE(kTag, "set_channels %u: %s",
-                     opts_.alsa_channels, ::snd_strerror(rc));
-            ::snd_pcm_close(pcm); return false;
-        }
-        unsigned rate = kSampleRate;
-        if ((rc = ::snd_pcm_hw_params_set_rate_near(
-                 pcm, hw, &rate, nullptr)) < 0) {
-            LVA_LOGE(kTag, "set_rate_near %u: %s",
-                     kSampleRate, ::snd_strerror(rc));
-            ::snd_pcm_close(pcm); return false;
-        }
-        if (rate != kSampleRate) {
-            LVA_LOGW(kTag, "alsa gave us rate %u, expected %u",
-                     rate, kSampleRate);
-        }
-
-        snd_pcm_uframes_t period_frames = opts_.frames_per_read;
-        if ((rc = ::snd_pcm_hw_params_set_period_size_near(
-                 pcm, hw, &period_frames, nullptr)) < 0) {
-            LVA_LOGE(kTag, "set_period_size_near: %s",
-                     ::snd_strerror(rc));
-            ::snd_pcm_close(pcm); return false;
-        }
-        snd_pcm_uframes_t buffer_frames = kSampleRate / 2;
-        if ((rc = ::snd_pcm_hw_params_set_buffer_size_near(
-                 pcm, hw, &buffer_frames)) < 0) {
-            LVA_LOGE(kTag, "set_buffer_size_near: %s",
-                     ::snd_strerror(rc));
-            ::snd_pcm_close(pcm); return false;
-        }
-
-        if ((rc = ::snd_pcm_hw_params(pcm, hw)) < 0) {
-            LVA_LOGE(kTag, "snd_pcm_hw_params commit: %s",
-                     ::snd_strerror(rc));
-            ::snd_pcm_close(pcm); return false;
-        }
-
-        if (frontend_ && rate != tr_afe::kSampleRate) {
-            LVA_LOGE(kTag, "dual-mic AFE needs 16000 Hz capture; got %u Hz", rate);
-            ::snd_pcm_close(pcm);
-            return false;
-        }
-
-        if (!opts_.test_capture_dir.empty()) {
-            if (rate != tr_afe::kSampleRate || opts_.alsa_channels != AfeTestCapture::kChannels ||
-                opts_.frames_per_read != tr_afe::kFrameSamples || opts_.mic_channel > 1) {
-                LVA_LOGE(kTag, "AFE QA capture needs 16000 Hz, four channels and 160-sample frames");
-                ::snd_pcm_close(pcm);
-                return false;
-            }
-            try {
-                test_capture_ = std::make_unique<AfeTestCapture>(AfeTestCapture::Settings{
-                    opts_.test_capture_dir, opts_.test_capture_seconds, opts_.alsa_device,
-                    opts_.mic_channel, opts_.ref_channels, opts_.afe,
-                });
-            } catch (const std::exception& error) {
-                LVA_LOGE(kTag, "AFE QA capture: %s", error.what());
-                ::snd_pcm_close(pcm);
-                return false;
-            }
-        }
-
-        alsa_handle_ = pcm;
-        running_.store(true, std::memory_order_relaxed);
-        thread_ = std::thread([this] { ThreadLoopAlsa(); });
-
-        LVA_LOGI(kTag,
-                 "started alsa (device=%s rate=%u ch=%u period=%lu "
-                 "buffer=%lu mic_ch=%u ref=(%d,%d))",
-                 opts_.alsa_device.c_str(), rate, opts_.alsa_channels,
-                 static_cast<unsigned long>(period_frames),
-                 static_cast<unsigned long>(buffer_frames),
-                 opts_.mic_channel,
-                 opts_.ref_channels[0], opts_.ref_channels[1]);
-        return true;
-    }
-
-    // ----- PulseAudio capture (legacy / fallback) -----
-    pa_sample_spec spec{};
-    spec.format   = PA_SAMPLE_S16LE;
-    spec.rate     = kSampleRate;
-    spec.channels = static_cast<std::uint8_t>(kMonoChannels);
-
-    pa_buffer_attr attr{};
-    attr.maxlength = static_cast<std::uint32_t>(-1);
-    attr.fragsize  = pa_usec_to_bytes(opts_.buffer_latency_us, &spec);
-
-    int err = 0;
-    pa_simple* pa = pa_simple_new(
-        /*server=*/nullptr,
-        kClientName,
-        PA_STREAM_RECORD,
-        opts_.source.empty() ? nullptr : opts_.source.c_str(),
-        kStreamName,
-        &spec,
-        /*channel_map=*/nullptr,
-        &attr,
-        &err);
-    if (pa == nullptr) {
-        LVA_LOGE(kTag, "pa_simple_new failed: %s",
-                 pa_strerror(err));
+bool AudioCapture::OpenAlsa() {
+    snd_pcm_t* pcm = nullptr;
+    int rc = ::snd_pcm_open(&pcm, opts_.alsa_device.c_str(),
+                            SND_PCM_STREAM_CAPTURE, SND_PCM_NONBLOCK);
+    if (rc < 0) {
+        LVA_LOGE(kTag, "snd_pcm_open(%s) failed: %s",
+                 opts_.alsa_device.c_str(), ::snd_strerror(rc));
         return false;
     }
 
-    pa_handle_ = pa;
-    running_.store(true, std::memory_order_relaxed);
-    thread_ = std::thread([this] { ThreadLoopPulse(); });
+    snd_pcm_hw_params_t* hw = nullptr;
+    snd_pcm_hw_params_alloca(&hw);
 
+    if ((rc = ::snd_pcm_hw_params_any(pcm, hw)) < 0) {
+        LVA_LOGE(kTag, "hw_params_any: %s", ::snd_strerror(rc));
+        ::snd_pcm_close(pcm); return false;
+    }
+    if ((rc = ::snd_pcm_hw_params_set_access(
+             pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED)) < 0) {
+        LVA_LOGE(kTag, "set_access: %s", ::snd_strerror(rc));
+        ::snd_pcm_close(pcm); return false;
+    }
+    if ((rc = ::snd_pcm_hw_params_set_format(
+             pcm, hw, SND_PCM_FORMAT_S16_LE)) < 0) {
+        LVA_LOGE(kTag, "set_format S16_LE: %s", ::snd_strerror(rc));
+        ::snd_pcm_close(pcm); return false;
+    }
+    if ((rc = ::snd_pcm_hw_params_set_channels(
+             pcm, hw, opts_.alsa_channels)) < 0) {
+        LVA_LOGE(kTag, "set_channels %u: %s",
+                 opts_.alsa_channels, ::snd_strerror(rc));
+        ::snd_pcm_close(pcm); return false;
+    }
+    unsigned rate = kSampleRate;
+    if ((rc = ::snd_pcm_hw_params_set_rate_near(
+             pcm, hw, &rate, nullptr)) < 0) {
+        LVA_LOGE(kTag, "set_rate_near %u: %s",
+                 kSampleRate, ::snd_strerror(rc));
+        ::snd_pcm_close(pcm); return false;
+    }
+    if (rate != kSampleRate) {
+        LVA_LOGW(kTag, "alsa gave us rate %u, expected %u",
+                 rate, kSampleRate);
+    }
+
+    snd_pcm_uframes_t period_frames = opts_.frames_per_read;
+    if ((rc = ::snd_pcm_hw_params_set_period_size_near(
+             pcm, hw, &period_frames, nullptr)) < 0) {
+        LVA_LOGE(kTag, "set_period_size_near: %s",
+                 ::snd_strerror(rc));
+        ::snd_pcm_close(pcm); return false;
+    }
+    snd_pcm_uframes_t buffer_frames = kSampleRate / 2;
+    if ((rc = ::snd_pcm_hw_params_set_buffer_size_near(
+             pcm, hw, &buffer_frames)) < 0) {
+        LVA_LOGE(kTag, "set_buffer_size_near: %s",
+                 ::snd_strerror(rc));
+        ::snd_pcm_close(pcm); return false;
+    }
+
+    if ((rc = ::snd_pcm_hw_params(pcm, hw)) < 0) {
+        LVA_LOGE(kTag, "snd_pcm_hw_params commit: %s",
+                 ::snd_strerror(rc));
+        ::snd_pcm_close(pcm); return false;
+    }
+
+    if (frontend_ && rate != tr_afe::kSampleRate) {
+        LVA_LOGE(kTag, "dual-mic AFE needs 16000 Hz capture; got %u Hz", rate);
+        ::snd_pcm_close(pcm);
+        return false;
+    }
+
+    if (!opts_.test_capture_dir.empty()) {
+        if (rate != tr_afe::kSampleRate || opts_.alsa_channels != AfeTestCapture::kChannels ||
+            opts_.frames_per_read != tr_afe::kFrameSamples || opts_.mic_channel > 1) {
+            LVA_LOGE(kTag, "AFE QA capture needs 16000 Hz, four channels and 160-sample frames");
+            ::snd_pcm_close(pcm);
+            return false;
+        }
+        try {
+            test_capture_ = std::make_unique<AfeTestCapture>(AfeTestCapture::Settings{
+                opts_.test_capture_dir, opts_.test_capture_seconds, opts_.alsa_device,
+                opts_.mic_channel, opts_.ref_channels, opts_.afe,
+            });
+        } catch (const std::exception& error) {
+            LVA_LOGE(kTag, "AFE QA capture: %s", error.what());
+            ::snd_pcm_close(pcm);
+            return false;
+        }
+    }
+
+    alsa_handle_ = pcm;
     LVA_LOGI(kTag,
-             "started pulse (rate=%u ch=%u frames_per_read=%zu source=%s)",
-             kSampleRate, kMonoChannels, opts_.frames_per_read,
-             opts_.source.empty() ? "default" : opts_.source.c_str());
+             "started alsa (device=%s rate=%u ch=%u period=%lu "
+             "buffer=%lu mic_ch=%u ref=(%d,%d))",
+             opts_.alsa_device.c_str(), rate, opts_.alsa_channels,
+             static_cast<unsigned long>(period_frames),
+             static_cast<unsigned long>(buffer_frames),
+             opts_.mic_channel,
+             opts_.ref_channels[0], opts_.ref_channels[1]);
     return true;
+}
+
+void AudioCapture::CaptureLoop() {
+    auto retry = std::chrono::milliseconds(250);
+    while (!stop_requested_.load(std::memory_order_relaxed)) {
+        read_frames_ = false;
+        if (opts_.backend == Backend::kAlsa) {
+            if (alsa_handle_ || OpenAlsa()) ThreadLoopAlsa();
+        } else {
+            ThreadLoopPulse();
+        }
+        if (stop_requested_.load(std::memory_order_relaxed)) break;
+        interrupted_.store(true, std::memory_order_release);
+        g_speaker_playing.store(false, std::memory_order_relaxed);
+        if (processor_) processor_->ResetEcho();
+        // Preserve a completed diagnostic take; the next open records live audio only.
+        if (test_capture_) {
+            test_capture_.reset();
+            opts_.test_capture_dir.clear();
+        }
+        if (read_frames_) retry = std::chrono::milliseconds(250);
+        const auto next = Clock::now() + retry;
+        LVA_LOGW(kTag, "capture unavailable; retry in %lld ms", static_cast<long long>(retry.count()));
+        while (!stop_requested_.load(std::memory_order_relaxed) &&
+               (Clock::now() < next || Interrupted())) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        retry = std::min(retry * 2, std::chrono::milliseconds(4000));
+    }
 }
 
 void AudioCapture::Stop() {
@@ -316,26 +316,61 @@ void AudioCapture::ThreadLoopPulse() {
     std::vector<std::int16_t> wake(chunk.size());
     const bool paired = ring_.ChannelCount() == 2;
     std::vector<std::int16_t> raw(paired ? chunk.size() : 0);
-    const std::size_t bytes_per_read =
-        chunk.size() * sizeof(std::int16_t);
+    const std::size_t bytes_per_read = chunk.size() * sizeof(std::int16_t);
 
-    pa_simple* pa = static_cast<pa_simple*>(pa_handle_);
+    // The simple API can block indefinitely in read(). Dispatching a nonblocking
+    // mainloop on this worker gives both connection and capture a finite deadline.
+    std::unique_ptr<pa_mainloop, decltype(&pa_mainloop_free)> loop(pa_mainloop_new(), pa_mainloop_free);
+    if (!loop) return;
+    std::unique_ptr<pa_context, decltype(&pa_context_unref)> context(
+        pa_context_new(pa_mainloop_get_api(loop.get()), kClientName), pa_context_unref);
+    if (!context || pa_context_connect(context.get(), nullptr, PA_CONTEXT_NOAUTOSPAWN, nullptr) < 0) return;
+    std::unique_ptr<pa_stream, decltype(&pa_stream_unref)> stream(nullptr, pa_stream_unref);
+    const pa_sample_spec spec{PA_SAMPLE_S16LE, kSampleRate, kMonoChannels};
+    pa_buffer_attr attr{};
+    attr.maxlength = static_cast<std::uint32_t>(-1);
+    attr.fragsize = pa_usec_to_bytes(opts_.buffer_latency_us, &spec);
+    // A freshly started PulseAudio daemon may still be opening its source.
+    auto deadline = Clock::now() + std::chrono::seconds(5);
+    std::size_t filled = 0;
+    const char* data = nullptr;
+    std::size_t available = 0;
     bool reset_gain = true;
-
-    while (!stop_requested_.load(std::memory_order_relaxed)) {
-        if (pa == nullptr) break;
-
-        int err = 0;
-        const int rc = pa_simple_read(pa, chunk.data(),
-                                      bytes_per_read, &err);
-        if (rc < 0) {
-            if (!stop_requested_.load(std::memory_order_relaxed)) {
-                LVA_LOGE(kTag, "pa_simple_read failed: %s",
-                         pa_strerror(err));
-            }
-            break;
+    while (!stop_requested_.load(std::memory_order_relaxed) && Clock::now() < deadline) {
+        if (pa_mainloop_iterate(loop.get(), 0, nullptr) < 0) break;
+        const auto state = pa_context_get_state(context.get());
+        if (!PA_CONTEXT_IS_GOOD(state)) break;
+        if (state == PA_CONTEXT_READY && !stream) {
+            stream.reset(pa_stream_new(context.get(), kStreamName, &spec, nullptr));
+            if (!stream || pa_stream_connect_record(stream.get(),
+                    opts_.source.empty() ? nullptr : opts_.source.c_str(), &attr,
+                    PA_STREAM_ADJUST_LATENCY) < 0) break;
         }
-
+        if (stream && !PA_STREAM_IS_GOOD(pa_stream_get_state(stream.get()))) break;
+        if (stream && pa_stream_get_state(stream.get()) == PA_STREAM_READY && available == 0) {
+            const void* fragment = nullptr;
+            if (pa_stream_peek(stream.get(), &fragment, &available) < 0) break;
+            data = static_cast<const char*>(fragment);  // null with size > 0 denotes silence
+        }
+        if (available == 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            continue;
+        }
+        const auto bytes = std::min(available, bytes_per_read - filled);
+        auto* destination = reinterpret_cast<char*>(chunk.data()) + filled;
+        if (data) {
+            std::memcpy(destination, data, bytes);
+            data += bytes;
+        } else {
+            std::memset(destination, 0, bytes);
+        }
+        available -= bytes;
+        filled += bytes;
+        if (available == 0 && pa_stream_drop(stream.get()) < 0) break;
+        if (filled < bytes_per_read) continue;
+        deadline = Clock::now() + kInputTimeout;
+        read_frames_ = true;
+        filled = 0;
         // Keep the capture device running but discard muted input before it
         // reaches processing, STT, wake-word taps or the HA audio ring.
         if (mic_muted_ptr_ && mic_muted_ptr_->load(std::memory_order_relaxed)) {
@@ -357,11 +392,12 @@ void AudioCapture::ThreadLoopPulse() {
         }
     }
 
-    // The capture thread owns handle teardown (see Stop()).
-    if (pa != nullptr) {
-        pa_simple_free(pa);
-        pa_handle_ = nullptr;
+    if (!stop_requested_.load(std::memory_order_relaxed)) {
+        LVA_LOGW(kTag, "pulse input interrupted: %s",
+                 Clock::now() >= deadline ? "capture timeout" : pa_strerror(pa_context_errno(context.get())));
     }
+    if (stream) pa_stream_disconnect(stream.get());
+    pa_context_disconnect(context.get());
     LVA_LOGD(kTag, "pulse thread exiting");
 }
 
@@ -391,16 +427,23 @@ void AudioCapture::ThreadLoopAlsa() {
 
     snd_pcm_t* pcm = static_cast<snd_pcm_t*>(alsa_handle_);
     if (test_capture_) test_capture_->Begin();
+    auto deadline = Clock::now() + kInputTimeout;
 
     while (!stop_requested_.load(std::memory_order_relaxed)) {
-        if (pcm == nullptr) break;
+        if (pcm == nullptr || Clock::now() >= deadline) break;
 
         snd_pcm_sframes_t r = ::snd_pcm_readi(pcm, il.data(), period);
         const bool record_test_frame = test_capture_ && test_capture_->WantsFrame();
         if (r < 0) {
             const int err = static_cast<int>(r);
-            if (err == -EPIPE || err == -ESTRPIPE || err == -EINTR ||
-                err == -EIO) {
+            if (err == -EAGAIN) {
+                const int wait = ::snd_pcm_wait(pcm, 50);
+                if (wait < 0 && wait != -EINTR && wait != -EPIPE) break;
+                continue;
+            }
+            // snd_pcm_recover may sleep indefinitely while resuming a suspended
+            // device. Reopen after suspend through the bounded outer retry instead.
+            if (err == -EPIPE || err == -EINTR) {
                 if (!stop_requested_.load(std::memory_order_relaxed)) {
                     LVA_LOGW(kTag, "alsa readi %s; recovering",
                              ::snd_strerror(err));
@@ -436,6 +479,8 @@ void AudioCapture::ThreadLoopAlsa() {
             continue;
         }
 
+        deadline = Clock::now() + kInputTimeout;
+        read_frames_ = true;
         if (mic_muted_ptr_ && mic_muted_ptr_->load(std::memory_order_relaxed)) {
             reset_frontend = true;
             continue;

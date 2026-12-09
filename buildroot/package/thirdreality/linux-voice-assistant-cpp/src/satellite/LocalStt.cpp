@@ -156,6 +156,7 @@ void LocalStt::ThreadMain() {
     const bool dump_audio = !options_.dump_wav_path.empty() || !options_.dump_directory.empty();
     std::uint64_t decoding_generation = 0;
     std::int64_t  utterance_started_ms = 0;
+    std::chrono::steady_clock::time_point last_input;
     bool          decoding            = false;
     std::size_t   fed_samples         = 0;
 
@@ -187,6 +188,7 @@ void LocalStt::ThreadMain() {
             decoding            = true;
             decoding_generation = want_generation;
             fed_samples         = 0;
+            last_input = std::chrono::steady_clock::now();
             dump.clear();
             if (dump_audio) utterance_started_ms = want_started_ms;
             LVA_LOGD(kTag, "utterance %llu started",
@@ -194,10 +196,23 @@ void LocalStt::ThreadMain() {
         }
 
         if (got == 0) {
+            if (std::chrono::steady_clock::now() - last_input >= std::chrono::seconds(2)) {
+                // A partial command must not be executed across a device interruption.
+                std::lock_guard<std::mutex> lk(mutex_);
+                if (generation_ == decoding_generation) {
+                    result_ = std::string{};
+                    result_generation_ = decoding_generation;
+                    active_ = false;
+                }
+                decoding = false;
+                LVA_LOGW(kTag, "capture stalled during utterance");
+                continue;
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
         }
 
+        last_input = std::chrono::steady_clock::now();
         engine_->AcceptWaveform(chunk.data(), got);
         fed_samples += got;
         if (dump_audio) {

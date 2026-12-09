@@ -65,7 +65,8 @@ class Satellite {
 
     void OnDisconnected();
 
-    void OnMicMuted();
+    void CancelMicrophoneInput();
+    void OnMicMuted() { CancelMicrophoneInput(); }
 
     // Call once at startup, before the first wake.
     void EnableLocalVoice(LocalVoiceConfig cfg);

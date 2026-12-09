@@ -71,6 +71,12 @@ WakeWordEngine::SnapshotOpenModels() const {
     return open_models_;
 }
 
+void WakeWordEngine::DiscardCaptureHistory() {
+    // Wait out an in-flight callback before the application clears queued detections.
+    std::lock_guard<std::mutex> lock(cb_mtx_);
+    discard_history_.store(true, std::memory_order_release);
+}
+
 void WakeWordEngine::SetDetectionCallback(DetectionCallback cb) {
     std::lock_guard<std::mutex> lk(cb_mtx_);
     on_detected_ = std::move(cb);
@@ -134,6 +140,13 @@ void WakeWordEngine::ThreadLoop() {
             }
         }
 
+        if (discard_history_.exchange(false, std::memory_order_acq_rel)) {
+            ring_.KeepLatest(0);
+            if (features_) features_->Reset();
+            if (open_features_) open_features_->Reset();
+            for (auto& model : active_micro) model->Reset();
+            for (auto& model : active_open) model->Reset();
+        }
         std::optional<std::size_t> capture_end;
         const std::size_t got = ring_.Read(chunk.data(), chunk.size(), &capture_end);
         if (got == 0) {
@@ -151,7 +164,7 @@ void WakeWordEngine::ThreadLoop() {
                     if (model->Process(feature_buf.data(), frames, &last_prob)) {
                         total_detections_.fetch_add(1, std::memory_order_relaxed);
                         std::lock_guard<std::mutex> lk(cb_mtx_);
-                        if (on_detected_) {
+                        if (on_detected_ && !discard_history_.load(std::memory_order_acquire)) {
                             try { on_detected_(model->config().id, last_prob, capture_end); }
                             catch (...) {}
                         }
@@ -170,7 +183,7 @@ void WakeWordEngine::ThreadLoop() {
                                        oww_embeddings.size(), &last_prob)) {
                         total_detections_.fetch_add(1, std::memory_order_relaxed);
                         std::lock_guard<std::mutex> lk(cb_mtx_);
-                        if (on_detected_) {
+                        if (on_detected_ && !discard_history_.load(std::memory_order_acquire)) {
                             try { on_detected_(model->config().id, last_prob, capture_end); }
                             catch (...) {}
                         }
