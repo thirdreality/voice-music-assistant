@@ -159,7 +159,8 @@ void Application::LoadWakeModels() {
 }
 
 void Application::StartWakeDetection() {
-    wakeword_engine->SetDetectionCallback([this](const std::string& model_id, float prob) {
+    wakeword_engine->SetDetectionCallback([this](const std::string& model_id, float prob,
+                                                 std::optional<std::size_t> capture_end) {
         if (model_id == "stop") {
             LVA_LOGD("wake", "stop word detected prob=%.3f", prob);
             satellite->OnStopDetected();
@@ -194,10 +195,11 @@ void Application::StartWakeDetection() {
                  "id=%s prob=%.3f",
                  model_id.c_str(), prob);
 
-        satellite->OnWakeDetected(model_id, prob);
+        satellite->OnWakeDetected(model_id, prob, capture_end);
     });
 
-    linear_wakeword_engine->SetDetectionCallback([this](const std::string& model_id, float prob) {
+    linear_wakeword_engine->SetDetectionCallback([this](const std::string& model_id, float prob,
+                                                 std::optional<std::size_t> capture_end) {
         const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                 std::chrono::steady_clock::now().time_since_epoch())
                                 .count();
@@ -259,10 +261,8 @@ void Application::StartWakeDetection() {
                  "id=%s prob=%.3f",
                  model_id.c_str(), prob);
 
-        satellite->OnWakeDetected(model_id, prob);
+        satellite->OnWakeDetected(model_id, prob, capture_end);
     });
-
-    wakeword_engine->SetCheckedFlag(&state.wake_check_wanted);
 
     SetSignalWakeEngine(wakeword_engine.get());
 

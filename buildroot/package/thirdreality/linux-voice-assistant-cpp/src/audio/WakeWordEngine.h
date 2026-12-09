@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -19,8 +20,10 @@ class PcmRingBuffer;
 
 class WakeWordEngine {
    public:
+    // The capture cursor is the end of the chunk fed into the detector.
     using DetectionCallback =
-        std::function<void(const std::string& model_id, float prob)>;
+        std::function<void(const std::string& model_id, float prob,
+                           std::optional<std::size_t> capture_end)>;
 
     explicit WakeWordEngine(PcmRingBuffer& ring);
     ~WakeWordEngine();
@@ -31,10 +34,6 @@ class WakeWordEngine {
     void AddModel(std::shared_ptr<MicroWakeWord> model);
     void AddOpenModel(std::shared_ptr<OpenWakeWord> model);
     void SetOpenFeatures(std::unique_ptr<OpenWakeWordFeatures> features);
-
-    // While *checked is true, Home Assistant checks each wake, so wake words
-    // other than "stop" use a looser cutoff. Call before Start().
-    void SetCheckedFlag(std::atomic<bool>* checked) { checked_ = checked; }
 
     void SetActiveModels(std::vector<std::shared_ptr<MicroWakeWord>> new_models);
     void SetActiveOpenModels(std::vector<std::shared_ptr<OpenWakeWord>> new_models);
@@ -65,7 +64,6 @@ class WakeWordEngine {
     PcmRingBuffer&  ring_;
     std::unique_ptr<MicroFeatures> features_;
     std::unique_ptr<OpenWakeWordFeatures> open_features_;
-    std::atomic<bool>* checked_ = nullptr;
     std::vector<std::shared_ptr<MicroWakeWord>> models_;
     std::vector<std::shared_ptr<OpenWakeWord>>  open_models_;
     mutable std::mutex models_mtx_;

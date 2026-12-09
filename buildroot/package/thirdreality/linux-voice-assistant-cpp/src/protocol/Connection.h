@@ -40,6 +40,7 @@ class Connection {
 
     // Set by SubscribeVoiceAssistantRequest; voice traffic goes only here.
     bool voice_subscribed() const noexcept { return voice_subscribed_; }
+    bool wants_wake_word_audio() const noexcept { return wake_word_audio_requested_; }
 
     bool OnReadable();
 
@@ -73,6 +74,7 @@ class Connection {
     bool closed_ = false;
     bool authenticated_ = false;
     bool voice_subscribed_ = false;
+    bool wake_word_audio_requested_ = false;
     std::chrono::steady_clock::time_point next_time_request_{};
     std::size_t time_retry_step_ = 0;
     std::optional<std::chrono::steady_clock::time_point> time_request_started_;

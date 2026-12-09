@@ -87,28 +87,38 @@ dependents on its own.
 
 ## Wake-to-stream audio
 
-For the Home Assistant speech backend, a wake detection starts the HA pipeline
-and sends microphone audio immediately, before loading the wake chime. The
-chime's playback and drain timer no longer gate streaming. Microphone capture
-continues throughout the transition; hardware-loopback AEC on the default ALSA
-backend processes speaker output while the chime plays.
+The Home Assistant speech backend sends two synchronized 16 kHz, 16-bit mono
+PCM streams over the ESPHome API. `VoiceAssistantAudio.data` carries processed
+speech, and `data2` carries the selected microphone before software processing.
+HA 2026.12 can select the stream according to its speech-to-text provider's
+audio processing preferences.
 
-While connected and unmuted, the satellite keeps the last two seconds of unread
-16 kHz, 16-bit mono PCM. The consumer trims older samples every 50 ms. The queue
-has four seconds of nominal capacity (rounded to 65,536 samples / 128 KiB) to
-leave capture headroom between ticks. It remains a single-producer,
-single-consumer queue: capture never overwrites samples being read. A main loop
-stall that exhausts that headroom can still cause a logged capture overrun.
+While connected and unmuted, the satellite keeps the last two seconds of audio
+from both streams. The consumer trims older frames every 50 ms. The queue has
+four seconds of nominal capacity (65,536 paired frames / 256 KiB after rounding)
+to leave capture headroom between ticks. Capture never overwrites unread frames.
 
-Each detection records the capture write position before posting to the main
-loop. Streaming begins up to `--wake-pre-roll-ms` before that position and keeps
-all queued audio after it, even if handling the event is delayed. The default
-is 200 ms; values from 0 to 2000 are accepted. Zero still preserves audio
-captured between detection and event handling. This is a capture-position
-marker, not the model's exact acoustic wake-word end; tune the lead-in if a
-model detects late. The existing HA API treats the prefix as command audio,
-so a long prefix can transcribe the wake phrase. This does not implement
-ESPHome's newer server-side wake-word verification protocol.
+A detection carries the capture position of the last PCM frame consumed by
+the wake detector. A verified wake uses that position for its pre-roll
+boundary so frames captured during inference remain part of the command.
+For ordinary Assist, streaming starts before the wake chime and includes up to
+`--wake-pre-roll-ms` of audio before the detection. The default is 200 ms and
+the range is 0 to 2000. Audio captured after detection is kept even with a zero
+lead-in. HA treats this lead-in as part of the command. Hardware-loopback AEC
+on the default ALSA backend processes speaker output while the chime plays.
+
+For supported wake words, enable **Next-generation voice** under **Settings →
+System → Labs** in Home Assistant. For a fresh wake with verification enabled
+and no speaker playback, the satellite sends up to 1.5 seconds of audio before
+detection and reports the actual prefix length for each stream. HA verifies the
+wake word and can trim it before recognition, allowing the wake word and command
+to be spoken in one sentence. The satellite shows its listening state after
+acceptance, and rejected detections end quietly.
+
+During speaker playback, a wake that would normally be verified uses the short
+command lead-in and starts listening immediately. Both the verification and
+playback bypass paths omit the wake chime. Wake detection uses the configured
+slot sensitivities in all paths.
 
 Mute and disconnect clear retained history. Continued conversation starts with
 fresh audio after its configured settle delay. The separate on-device STT

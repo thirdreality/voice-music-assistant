@@ -33,6 +33,10 @@ bool IsVoiceMessage(std::uint32_t msg_type_id) {
            msg_type_id == kIdVoiceAssistantAnnounceFinished;
 }
 
+bool IsVoiceClient(const Connection* conn) {
+    return conn && !conn->closed() && conn->authenticated() && conn->voice_subscribed();
+}
+
 bool SetNonBlocking(int fd) {
     int flags = ::fcntl(fd, F_GETFL, 0);
     if (flags < 0) return false;
@@ -71,6 +75,7 @@ ApiServer::ApiServer(lva::state::ServerState& state, Options options)
 ApiServer::~ApiServer() {
     state_.broadcast = nullptr;
     state_.has_voice_client = nullptr;
+    state_.wants_wake_word_audio = nullptr;
     if (listen_fd_ >= 0) ::close(listen_fd_);
     if (epoll_fd_  >= 0) ::close(epoll_fd_);
     if (wake_fd_   >= 0) ::close(wake_fd_);
@@ -241,12 +246,23 @@ bool ApiServer::Start() {
     state_.has_voice_client = [this] {
         for (const auto& [fd, conn] : connections_) {
             (void)fd;
-            if (conn && !conn->closed() && conn->authenticated() &&
-                conn->voice_subscribed()) {
+            if (IsVoiceClient(conn.get())) {
                 return true;
             }
         }
         return false;
+    };
+    state_.wants_wake_word_audio = [this] {
+        // The start request is shared by voice subscribers. Wake pre-roll
+        // has a single recipient, so other clients never receive that run.
+        const Connection* subscriber = nullptr;
+        for (const auto& [fd, conn] : connections_) {
+            (void)fd;
+            if (!IsVoiceClient(conn.get())) continue;
+            if (subscriber != nullptr) return false;
+            subscriber = conn.get();
+        }
+        return subscriber && subscriber->wants_wake_word_audio();
     };
 
     return true;
@@ -312,6 +328,7 @@ void ApiServer::EraseConnection(int fd) {
     ::epoll_ctl(epoll_fd_, EPOLL_CTL_DEL, fd, nullptr);
     auto it = connections_.find(fd);
     if (it != connections_.end()) {
+        if (it->second->voice_subscribed()) ++state_.voice_subscription_revision;
         connections_.erase(it);
     } else {
         ::close(fd);

@@ -1,5 +1,6 @@
 #include "audio/AudioCapture.h"
 
+#include <algorithm>
 #include <vector>
 
 #include <alsa/asoundlib.h>
@@ -41,6 +42,7 @@ void AudioCapture::AddWakeTap(PcmRingBuffer& ring) {
         return;
     }
 
+    ring.TrackCapturePositions();
     wake_taps_.push_back(&ring);
 }
 
@@ -59,6 +61,7 @@ void AudioCapture::AddLinearWakeTap(PcmRingBuffer& ring) {
         LVA_LOGW(kTag, "AddLinearWakeTap called after Start; ignoring");
         return;
     }
+    ring.TrackCapturePositions();
     linear_wake_taps_.push_back(&ring);
 }
 
@@ -276,8 +279,20 @@ void AudioCapture::Stop() {
                  samples_captured_.load(std::memory_order_relaxed)));
 }
 
-void AudioCapture::PublishSpeech(const std::int16_t* mic, std::size_t n) {
-    const std::size_t written = ring_.Write(mic, n);
+std::optional<PcmRingBuffer::CaptureRange> AudioCapture::PublishSpeech(
+    const std::int16_t* speech, const std::int16_t* raw, std::size_t n) {
+    const PcmRingBuffer::CaptureRange capture{ring_.WritePosition(), ring_.ChannelCount()};
+    std::size_t written;
+    if (ring_.ChannelCount() == 2) {
+        interleaved_speech_.resize(n * 2);
+        for (std::size_t i = 0; i < n; ++i) {
+            interleaved_speech_[2 * i] = speech[i];
+            interleaved_speech_[2 * i + 1] = raw[i];
+        }
+        written = ring_.Write(interleaved_speech_.data(), interleaved_speech_.size()) / 2;
+    } else {
+        written = ring_.Write(speech, n);
+    }
     if (written < n) {
         const std::size_t dropped = n - written;
         dropped_samples_ += dropped;
@@ -289,14 +304,18 @@ void AudioCapture::PublishSpeech(const std::int16_t* mic, std::size_t n) {
         }
     }
     for (PcmRingBuffer* tap : taps_) {
-        tap->Write(mic, n);
+        tap->Write(speech, n);
     }
     samples_captured_.fetch_add(written, std::memory_order_relaxed);
+    if (written < n) return std::nullopt;
+    return capture;
 }
 
 void AudioCapture::ThreadLoopPulse() {
     std::vector<std::int16_t> chunk(opts_.frames_per_read);
     std::vector<std::int16_t> wake(chunk.size());
+    const bool paired = ring_.ChannelCount() == 2;
+    std::vector<std::int16_t> raw(paired ? chunk.size() : 0);
     const std::size_t bytes_per_read =
         chunk.size() * sizeof(std::int16_t);
 
@@ -326,15 +345,16 @@ void AudioCapture::ThreadLoopPulse() {
         reset_gain |= afe_reset_requested_.exchange(false, std::memory_order_acq_rel);
         if (reset_gain) processor_->ResetCaptureGain();
         reset_gain = false;
-        g_speaker_playing.store(processor_->ProcessCapture(chunk, wake).playback_active,
-                                std::memory_order_relaxed);
+        if (paired) std::copy(chunk.begin(), chunk.end(), raw.begin());
+        const auto processed = processor_->ProcessCapture(chunk, wake);
+        g_speaker_playing.store(processed.playback_active, std::memory_order_relaxed);
         if ((mic_muted_ptr_ && mic_muted_ptr_->load(std::memory_order_relaxed)) ||
             afe_reset_requested_.load(std::memory_order_acquire)) continue;
+        // Publish the HA frames before the detector can mark their position.
+        const auto capture = PublishSpeech(chunk.data(), raw.data(), chunk.size());
         for (PcmRingBuffer* tap : wake_taps_) {
-            tap->Write(wake.data(), wake.size());
+            tap->Write(wake.data(), wake.size(), capture);
         }
-
-        PublishSpeech(chunk.data(), chunk.size());
     }
 
     // The capture thread owns handle teardown (see Stop()).
@@ -352,6 +372,8 @@ void AudioCapture::ThreadLoopAlsa() {
     std::vector<std::int16_t> mic(period);
     std::vector<std::int16_t> wake(period);
     std::vector<std::int16_t> ref(period);
+    const bool paired = ring_.ChannelCount() == 2;
+    std::vector<std::int16_t> raw(paired ? period : 0);
 
     std::vector<std::int16_t> linear_wake_frame(period);
 
@@ -456,8 +478,8 @@ void AudioCapture::ThreadLoopAlsa() {
             g_speaker_playing.store(output.playback_active, std::memory_order_relaxed);
             if ((mic_muted_ptr_ && mic_muted_ptr_->load(std::memory_order_relaxed)) ||
                 afe_reset_requested_.load(std::memory_order_acquire)) continue;
-            for (PcmRingBuffer* tap : wake_taps_) tap->Write(output.wake.data(), period);
-            PublishSpeech(output.speech.data(), period);
+            const auto capture = PublishSpeech(output.speech.data(), mic.data(), period);
+            for (PcmRingBuffer* tap : wake_taps_) tap->Write(output.wake.data(), period, capture);
             if (record_test_frame) {
                 test_capture_->Append(il.data(), output.wake.data(), output.speech.data(),
                                       output.reference_mic.data(), noise_level,
@@ -469,19 +491,20 @@ void AudioCapture::ThreadLoopAlsa() {
 
         if (reset_frontend) processor_->ResetCaptureGain();
         reset_frontend = false;
+        if (paired) std::copy(mic.begin(), mic.end(), raw.begin());
         const auto processed = processor_->ProcessCapture(mic, wake, render, linear);
         g_speaker_playing.store(processed.playback_active, std::memory_order_relaxed);
         if ((mic_muted_ptr_ && mic_muted_ptr_->load(std::memory_order_relaxed)) ||
             afe_reset_requested_.load(std::memory_order_acquire)) continue;
 
-        for (PcmRingBuffer* tap : wake_taps_) tap->Write(wake.data(), period);
+        const auto capture = PublishSpeech(mic.data(), raw.data(), period);
+        for (PcmRingBuffer* tap : wake_taps_) tap->Write(wake.data(), period, capture);
         if (processed.linear_valid) {
             // This tap retains the linear AEC detector's original level.
             for (PcmRingBuffer* tap : linear_wake_taps_) {
-                tap->Write(linear_wake_frame.data(), linear_wake_frame.size());
+                tap->Write(linear_wake_frame.data(), linear_wake_frame.size(), capture);
             }
         }
-        PublishSpeech(mic.data(), period);
         if (record_test_frame) {
             test_capture_->Append(il.data(), wake.data(), mic.data(),
                                   processed.linear_valid ? linear_wake_frame.data() : nullptr,

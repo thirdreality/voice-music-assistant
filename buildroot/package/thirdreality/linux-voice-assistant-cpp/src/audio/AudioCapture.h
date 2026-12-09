@@ -11,11 +11,12 @@
 #include <thread>
 #include <vector>
 
+#include "audio/PcmRingBuffer.h"
+
 #include <tr_afe/Frontend.h>
 
 namespace lva::audio {
 
-class PcmRingBuffer;
 class WebRtcProcessor;
 class AfeTestCapture;
 
@@ -90,10 +91,12 @@ class AudioCapture {
     void ThreadLoopPulse();
     void ThreadLoopAlsa();
 
-    void PublishSpeech(const std::int16_t* mic, std::size_t n);
+    std::optional<PcmRingBuffer::CaptureRange> PublishSpeech(
+        const std::int16_t* speech, const std::int16_t* raw, std::size_t n);
 
     Options                  opts_;
     PcmRingBuffer&           ring_;
+    std::vector<std::int16_t> interleaved_speech_;
     std::vector<PcmRingBuffer*> taps_;
     std::vector<PcmRingBuffer*> wake_taps_;
     std::vector<PcmRingBuffer*> linear_wake_taps_;

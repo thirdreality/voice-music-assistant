@@ -47,7 +47,8 @@ class Satellite {
     Satellite(const Satellite&)            = delete;
     Satellite& operator=(const Satellite&) = delete;
 
-    void OnWakeDetected(const std::string& model_id, float prob);
+    void OnWakeDetected(const std::string& model_id, float prob,
+                        std::optional<std::size_t> capture_end = std::nullopt);
 
     void OnStopDetected();
 
@@ -79,6 +80,7 @@ class Satellite {
         std::string model_id;
         float       prob = 0.0f;
         std::size_t capture_position = 0;
+        bool aligned_capture_position = false;
         std::chrono::steady_clock::time_point detected_at{};
     };
 
@@ -154,6 +156,7 @@ class Satellite {
     std::optional<PendingWake> pending_wake_;
     std::chrono::steady_clock::time_point wake_detected_at_{};
     bool first_audio_pending_ = false;
+    std::optional<std::uint64_t> wake_audio_subscription_revision_;
     std::chrono::steady_clock::time_point wake_verification_deadline_{};
 
     std::atomic<bool> pending_stop_{false};
