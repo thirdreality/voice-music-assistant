@@ -66,6 +66,7 @@ class Satellite {
     bool WakeConfigurationBusy() const { return wake_configuration_.valid(); }
 
     void OnDisconnected();
+    void OnVoiceUnsubscribed();
     void SetShadowWakeEngine(lva::audio::WakeWordEngine* shadow) { shadow_engine_ = shadow; }
 
     void CancelMicrophoneInput();
@@ -181,6 +182,8 @@ class Satellite {
     std::atomic<bool> pipeline_active_{false};
     std::atomic<bool> continue_conversation_{false};
     std::atomic<bool> speech_active_{false};
+    std::function<bool(bool, bool)> speech_receipt_;
+    std::chrono::steady_clock::time_point question_answer_at_{};
     std::atomic<bool> wake_sound_pending_{false};
     std::atomic<bool> tap_started_during_speech_{false};
     std::atomic<bool> tap_down_pending_{false};

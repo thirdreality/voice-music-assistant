@@ -662,6 +662,7 @@ void Satellite::PlayTts() {
     }
 
     tts_played_ = true;
+    speech_receipt_ = state_.announcement_receipt;
     wake_sound_pending_ = false;  // TTS may replace a still-playing wake chime.
     DisarmHaWatchdog();  // FinishSpeech ends the turn from here
     LVA_LOGI(kTag, "playing TTS: %s", tts_url_.c_str());
@@ -682,6 +683,15 @@ void Satellite::PlayTts() {
 }
 
 void Satellite::FinishSpeech(bool success) {
+    const bool settled = std::exchange(question_answer_at_, {}) != std::chrono::steady_clock::time_point{};
+    if (!settled && success && speech_active_ && speech_receipt_ && ha_question_prompt_ &&
+        continue_conversation_ && state_.AllowsHaQuestionAudio() && !state_.mic_muted) {
+        // Keep the requester in Core's bounded announce wait through the settle
+        // delay. The receipt and answer START must go to the same live owner.
+        question_answer_at_ = std::chrono::steady_clock::now() +
+            std::chrono::nanoseconds(state_.continue_conversation_delay_ns);
+        return;
+    }
     if (!speech_active_.exchange(false, std::memory_order_acq_rel)) return;
     CancelLocalTts();
     if (!success) {
@@ -690,7 +700,13 @@ void Satellite::FinishSpeech(bool success) {
     }
 
     const bool was_local = std::exchange(local_speech_, false);
-    if (state_.broadcast && !was_local) {
+    auto receipt = std::exchange(speech_receipt_, {});
+    if (!was_local && receipt) {
+        if (!receipt(success, ha_question_prompt_)) {
+            ha_question_prompt_ = false;
+            continue_conversation_ = false;
+        }
+    } else if (state_.broadcast && !was_local) {
         ::VoiceAssistantAnnounceFinished done;
         done.set_success(success);
         state_.broadcast(lva::proto::kIdVoiceAssistantAnnounceFinished, done);
@@ -703,6 +719,10 @@ void Satellite::FinishSpeech(bool success) {
         } else {
             ha_question_answer_ = true;
         }
+    }
+    if (settled && ha_question_answer_ && continue_conversation_) {
+        BeginListening();
+        return;
     }
     if (continue_conversation_ && ScheduleContinuedListening("speech done")) return;
     ha_question_answer_ = false;
@@ -740,6 +760,7 @@ void Satellite::PlayAnnounce(const std::string& media_id,
     DisarmHaWatchdog();
     Duck();
     active_wake_phrase_.clear();
+    speech_receipt_ = state_.announcement_receipt;
     ha_question_prompt_ = start_conversation;
     ha_question_answer_ = false;
     continue_conversation_ = start_conversation;
@@ -1149,6 +1170,8 @@ void Satellite::OnVoiceEvent(
 }
 
 void Satellite::OnLoopTick() {
+    if (question_answer_at_ != std::chrono::steady_clock::time_point{} &&
+        std::chrono::steady_clock::now() >= question_answer_at_) FinishSpeech(true);
     if (declining_question_ && std::chrono::steady_clock::now() >= decline_deadline_) {
         LVA_LOGW(kTag, "HA did not finish the declined question");
         declining_question_ = false;
@@ -1267,7 +1290,49 @@ void Satellite::ResetHaPipeline(const char* reason, bool notify_ha) {
     lva::tr::Show(lva::tr::LedState::Idle);
 }
 
+void Satellite::OnVoiceUnsubscribed() {
+    // Core briefly unsubscribes to update wake-audio flags on a live socket.
+    // Release input, remote actions and queued configuration right away; a
+    // foreground playback retains its own completion destination.
+    wake_configuration_cancel_ = true;
+    next_wake_configuration_.reset();
+    deferred_configuration_request_.reset();
+    declining_question_ = false;
+    ha_question_answer_ = false;
+    ha_run_started_ = false;
+    announcement_ha_events_ = AnnouncementHaEvents::kNormal;
+    StopAudioStreaming();
+    mic_ring_.KeepLatest(0);
+    {
+        std::lock_guard lock(pending_wake_mutex_);
+        pending_wake_.reset();
+    }
+    if (local_phase_ == LocalPhase::kListening && local_.stt) local_.stt->Cancel();
+    local_phase_ = LocalPhase::kIdle;
+    pending_call_id_ = 0;
+    conversation_id_.clear();
+    continue_listen_at_ns_.store(0, std::memory_order_relaxed);
+    DisarmHaWatchdog();
+    if (speech_active_) {
+        if (local_speech_) continue_conversation_ = false;
+        return;
+    }
+
+    ha_question_prompt_ = false;
+    continue_conversation_ = false;
+    if (wake_sound_pending_.exchange(false) && announce_player_) StopForeground();
+    if (pipeline_active_.exchange(false)) {
+        active_wake_phrase_.clear();
+        tts_url_.clear();
+        tts_played_ = false;
+        Unduck();
+        if (!timer_ringing_) lva::tr::Show(lva::tr::LedState::Idle);
+    }
+}
+
 void Satellite::OnDisconnected() {
+    question_answer_at_ = {};
+    speech_receipt_ = {};
     declining_question_ = false;
     ha_question_prompt_ = false;
     ha_question_answer_ = false;
@@ -1318,6 +1383,7 @@ void Satellite::CancelMicrophoneInput() {
         local_.stt->Cancel();
         local_phase_ = LocalPhase::kIdle;
     }
+    if (question_answer_at_ != std::chrono::steady_clock::time_point{}) FinishSpeech(true);
     if (ha_question_answer_ && (was_settling || was_streaming)) {
         DeclineHaQuestion(was_streaming);
     } else if (was_streaming && state_.broadcast) {
@@ -1624,7 +1690,7 @@ void Satellite::PollWakeConfiguration() {
             auto result = wake_configuration_.get();
             if (!wake_configuration_cancel_) ApplyWakeConfiguration(std::move(result));
         } catch (const std::exception& e) {
-            state_.NotifyHa("wake_model", "Wake word model", e.what());
+            if (!wake_configuration_cancel_) state_.NotifyHa("wake_model", "Wake word model", e.what());
         }
     }
     if (next_wake_configuration_) {

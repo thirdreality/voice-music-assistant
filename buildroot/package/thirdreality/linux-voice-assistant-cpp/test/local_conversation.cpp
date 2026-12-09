@@ -134,6 +134,11 @@ void Conversation(const std::filesystem::path& models) {
             voice.OnLoopTick();
             return foreground.current.find("/reply-") != std::string::npos;
         }, "local reply did not reach playback");
+        if (n == 4) {
+            const auto file = foreground.current;
+            voice.OnVoiceUnsubscribed();
+            Check(foreground.current == file, "voice unsubscribe interrupted local reply");
+        }
         foreground.Finish();
     };
     wake_up();
@@ -143,7 +148,9 @@ void Conversation(const std::filesystem::path& models) {
     Check(voice.IsIdle(), "final reply did not close the conversation");
     std::this_thread::sleep_for(std::chrono::seconds(2));  // ordinary wake refractory period
     wake_up();
-    turn(4, "", false);
+    turn(4, "", true);
+    voice.OnLoopTick();
+    Check(voice.IsIdle() && answer.begins == 4, "unsubscribed local reply reopened the microphone");
     voice.StopLocalVoice();
 }
 

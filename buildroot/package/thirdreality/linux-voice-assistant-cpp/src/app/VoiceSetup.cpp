@@ -76,6 +76,7 @@ void Application::StartVoice() {
     satellite->SetShadowWakeEngine(webrtc_processor ? linear_wakeword_engine.get() : nullptr);
 
 
+    state.on_voice_unsubscribed = [this] { satellite->OnVoiceUnsubscribed(); };
     state.on_client_disconnected = [this] { satellite->OnDisconnected(); };
 
     sound_watcher = std::make_unique<lva::tr::SoundConfWatcher>(state, cli.preferences_file);

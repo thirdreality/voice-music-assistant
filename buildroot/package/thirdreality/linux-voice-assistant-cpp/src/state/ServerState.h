@@ -73,6 +73,10 @@ class ServerState {
     BroadcastFn broadcast;
 
     using ConnectionPredicate = std::function<bool()>;
+    // A foreground playback may outlive a subscription. Snapshot this receipt
+    // function when the playback starts so it can only answer its requester.
+    std::function<bool(bool success, bool question)> announcement_receipt;
+    int voice_owner_fd = -1;  // Owned by the API loop until unsubscribe or disconnect.
     ConnectionPredicate has_voice_client;
     ConnectionPredicate wants_wake_word_audio;
     std::uint64_t voice_subscription_revision = 0;  // main API loop
@@ -81,6 +85,7 @@ class ServerState {
     ConnectionEventFn on_client_authenticated;
 
     ConnectionEventFn on_client_disconnected;
+    ConnectionEventFn on_voice_unsubscribed;
 
     std::vector<std::unique_ptr<entities::Entity>> entities;
 

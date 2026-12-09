@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <google/protobuf/message_lite.h>
 #include <span>
 #include <optional>
@@ -20,7 +21,7 @@ class ServerState;
 
 namespace lva::proto {
 
-class Connection {
+class Connection : public std::enable_shared_from_this<Connection> {
    public:
     Connection(int fd, int epoll_fd,
                lva::state::ServerState& state,
@@ -40,6 +41,7 @@ class Connection {
 
     // Set by SubscribeVoiceAssistantRequest; voice traffic goes only here.
     bool voice_subscribed() const noexcept { return voice_subscribed_; }
+    bool actions_subscribed() const noexcept { return actions_subscribed_; }
     bool wants_wake_word_audio() const noexcept { return wake_word_audio_requested_; }
 
     bool OnReadable();
@@ -74,6 +76,7 @@ class Connection {
     bool closed_ = false;
     bool authenticated_ = false;
     bool voice_subscribed_ = false;
+    bool actions_subscribed_ = false;
     bool wake_word_audio_requested_ = false;
     std::chrono::steady_clock::time_point next_time_request_{};
     std::size_t time_retry_step_ = 0;

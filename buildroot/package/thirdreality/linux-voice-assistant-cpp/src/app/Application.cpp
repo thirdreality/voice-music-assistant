@@ -141,6 +141,7 @@ void Application::Shutdown() {
 
     state.on_client_authenticated = {};
     state.on_client_disconnected = {};
+    state.on_voice_unsubscribed = {};
     state.handle_voice_message = {};
     state.SetPreferenceEffects({});
     // Stop clears completion/drain callbacks before destroying their targets.

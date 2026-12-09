@@ -50,7 +50,7 @@ class ApiServer {
     int epoll_fd_  = -1;
     int wake_fd_   = -1;  // eventfd: signal handler -> loop wakeup
 
-    std::unordered_map<int, std::unique_ptr<Connection>> connections_;
+    std::unordered_map<int, std::shared_ptr<Connection>> connections_;
     std::unordered_map<int, std::function<void()>>       aux_handlers_;
 
     std::atomic<bool> stop_requested_{false};

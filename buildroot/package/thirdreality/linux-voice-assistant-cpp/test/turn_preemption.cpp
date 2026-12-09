@@ -217,6 +217,77 @@ void TestQuestion(bool local, bool allowed, bool muted) {
     if (local) s.voice.StopLocalVoice();
 }
 
+void TestQuestionOwnerDuringSettle(bool same_owner, bool mute) {
+    Speaker s;
+    bool old_owner = true;
+    unsigned receipts = 0;
+    s.state.announcement_receipt = [&](bool ok, bool question) {
+        Check(ok && question, "question completion lost its original request");
+        ++receipts;
+        return old_owner;
+    };
+    s.Announce("question", true);
+    s.foreground.Finish();
+    Check(receipts == 0 && s.starts == 0, "Core left the bounded wait before settling");
+    s.voice.OnVoiceUnsubscribed();
+    old_owner = same_owner;
+    if (mute) {
+        s.state.mic_muted = true;
+        s.voice.OnMicMuted();
+    }
+    s.voice.OnLoopTick();
+    Check(receipts == 1 && s.starts == same_owner, "answer run followed a replacement owner");
+    s.Event(VOICE_ASSISTANT_RUN_START);
+    std::int16_t input = 1234;
+    s.input.Write(&input, 1);
+    s.voice.OnLoopTick();
+    Check((s.pcm_bytes > 0) == (same_owner && !mute), "wrong owner or muted question received audio");
+    Check(s.stops == (same_owner && mute), "declined question failed to abort");
+}
+
+void TestAbandonedConfiguration() {
+    Speaker s;
+    unsigned responses = 0;
+    s.state.broadcast = [&](std::uint32_t type, const google::protobuf::MessageLite&) {
+        if (type == proto::kIdVoiceAssistantConfigurationResponse) ++responses;
+        return true;
+    };
+    s.state.preferences.active_wake_words = {"old"};
+    // An empty selection is a valid request to clear the active models.
+    s.voice.HandleMessage(proto::kIdVoiceAssistantSetConfiguration, VoiceAssistantSetConfiguration{});
+    s.voice.HandleMessage(proto::kIdVoiceAssistantConfigurationRequest, VoiceAssistantConfigurationRequest{});
+    Check(responses == 0, "GET did not wait for the pending model change");
+    s.voice.OnVoiceUnsubscribed();
+    // The next owner's GET may still have to await retirement of the old worker.
+    s.voice.HandleMessage(proto::kIdVoiceAssistantConfigurationRequest, VoiceAssistantConfigurationRequest{});
+    WaitUntil([&]{ s.voice.OnLoopTick(); return responses > 0; }, "new owner's GET did not complete");
+    Check(s.state.preferences.active_wake_words.size() == 1 &&
+          s.state.preferences.active_wake_words.front() == "old" && responses == 1,
+          "abandoned model selection reached the new owner");
+}
+
+void TestVoiceUnsubscribe() {
+    Speaker s;
+    s.music.Play("music", {});
+    s.Announce("notice");
+    s.voice.OnVoiceUnsubscribed();
+    Check(s.foreground.current == "notice" && s.music.current == "music", "unsubscribe interrupted playback");
+    s.foreground.Finish();
+    Check(s.voice.IsIdle() && s.completions == 1, "detached announcement did not finish once");
+    VoiceAssistantTimerEventResponse timer;
+    timer.set_timer_id("kitchen");
+    timer.set_event_type(VOICE_ASSISTANT_TIMER_FINISHED);
+    s.voice.HandleMessage(proto::kIdVoiceAssistantTimerEventResponse, timer);
+    s.voice.OnVoiceUnsubscribed();
+    Check(s.foreground.current.find("timer") != std::string::npos, "unsubscribe stopped timer");
+    s.voice.OnStopDetected();
+    s.voice.OnLoopTick();
+    s.Wake();
+    s.voice.OnVoiceUnsubscribed();
+    Check(s.voice.IsIdle() && s.foreground.current.empty(), "unsubscribe preserved a stale wake chime");
+    Check(s.music.current == "music", "unsubscribe stopped music");
+}
+
 void TestMissingModel(bool allow_question) {
     Speaker s;
     s.state.preferences.voice_backend = allow_question ? "local_ha_questions" : "local";
@@ -286,6 +357,11 @@ int main() {
         TestLateEvents(true);
         TestLateEvents(false);
     }
+    TestAbandonedConfiguration();
+    TestVoiceUnsubscribe();
+    TestQuestionOwnerDuringSettle(true, false);
+    TestQuestionOwnerDuringSettle(true, true);
+    TestQuestionOwnerDuringSettle(false, false);
     TestQuestion(false, true, false);
     TestQuestion(true, true, false);
     TestQuestion(true, false, false);

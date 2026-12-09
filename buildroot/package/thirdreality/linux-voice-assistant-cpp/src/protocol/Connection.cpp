@@ -375,6 +375,13 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
             return true;
         }
 
+        case kIdSubscribeHomeassistantServicesRequest: {
+            if (authenticated_) {
+                actions_subscribed_ = true;
+                state_.FlushPendingNotifications();
+            }
+            return true;
+        }
         case kIdSubscribeVoiceAssistantRequest: {
             ::SubscribeVoiceAssistantRequest m;
             if (!m.ParseFromArray(frame.payload.data(),
@@ -386,19 +393,42 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
             LVA_LOGI(kTag, "[%s] VoiceAssistant subscribe=%d flags=%u",
                      peer_label_.c_str(), m.subscribe() ? 1 : 0,
                      m.flags());
+            if (!authenticated_) return true;
+            if (m.subscribe() && state_.voice_owner_fd != -1 && state_.voice_owner_fd != fd_)
+                return true;
+            if (!m.subscribe() && state_.voice_owner_fd != fd_) return true;
             const bool wake_audio = m.subscribe() &&
                 (m.flags() & ::VOICE_ASSISTANT_SUBSCRIBE_WAKE_WORD_AUDIO) != 0;
-            if (voice_subscribed_ != m.subscribe() || wake_word_audio_requested_ != wake_audio) {
+            if (voice_subscribed_ != m.subscribe() || wake_word_audio_requested_ != wake_audio)
                 ++state_.voice_subscription_revision;
-            }
             voice_subscribed_ = m.subscribe();
             wake_word_audio_requested_ = wake_audio;
+            state_.voice_owner_fd = voice_subscribed_ ? fd_ : -1;
             if (voice_subscribed_) {
+                state_.announcement_receipt = [peer = weak_from_this()](bool success, bool question) {
+                    auto connection = peer.lock();
+                    if (!connection || connection->closed()) return false;
+                    const bool still_owner = connection->voice_subscribed_ &&
+                        connection->state_.voice_owner_fd == connection->fd_;
+                    if (!still_owner && question) {
+                        // The old Core caller is still in _do_announce. A
+                        // failure receipt alone would leave its answer pending.
+                        connection->FailWrite();
+                        return false;
+                    }
+                    ::VoiceAssistantAnnounceFinished done;
+                    done.set_success(success);
+                    return connection->Send(done) && still_owner;
+                };
                 state_.FlushPendingNotifications();
+            } else {
+                state_.announcement_receipt = {};
+                if (state_.on_voice_unsubscribed) state_.on_voice_unsubscribed();
             }
             return true;
         }
         case kIdVoiceAssistantResponse: {
+            if (state_.voice_owner_fd != fd_) return true;
             ::VoiceAssistantResponse m;
             if (!m.ParseFromArray(frame.payload.data(),
                                   static_cast<int>(frame.payload.size()))) {
@@ -412,6 +442,8 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
             return true;
         }
         case kIdVoiceAssistantConfigurationRequest: {
+            if (state_.voice_owner_fd != fd_)
+                return Send(::VoiceAssistantConfigurationResponse{});
             ::VoiceAssistantConfigurationRequest m;
             if (!m.ParseFromArray(frame.payload.data(),
                                   static_cast<int>(frame.payload.size()))) {
@@ -426,6 +458,7 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
             return true;
         }
         case kIdVoiceAssistantSetConfiguration: {
+            if (state_.voice_owner_fd != fd_) return true;
             ::VoiceAssistantSetConfiguration m;
             if (!m.ParseFromArray(frame.payload.data(),
                                   static_cast<int>(frame.payload.size()))) {
@@ -440,6 +473,7 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
             return true;
         }
         case kIdVoiceAssistantEventResponse: {
+            if (state_.voice_owner_fd != fd_) return true;
             ::VoiceAssistantEventResponse m;
             if (!m.ParseFromArray(frame.payload.data(),
                                   static_cast<int>(frame.payload.size()))) {
@@ -454,6 +488,7 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
             return true;
         }
         case kIdVoiceAssistantTimerEventResponse: {
+            if (state_.voice_owner_fd != fd_) return true;
             ::VoiceAssistantTimerEventResponse m;
             if (!m.ParseFromArray(frame.payload.data(),
                                   static_cast<int>(frame.payload.size()))) {
@@ -468,6 +503,7 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
             return true;
         }
         case kIdHomeassistantActionResponse: {
+            if (state_.voice_owner_fd != fd_ || !actions_subscribed_) return true;
             ::HomeassistantActionResponse m;
             if (!m.ParseFromArray(frame.payload.data(),
                                   static_cast<int>(frame.payload.size()))) {
@@ -488,6 +524,14 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
                 LVA_LOGE(kTag, "[%s] VoiceAssistantAnnounceRequest parse failed",
                          peer_label_.c_str());
                 return false;
+            }
+            if (state_.voice_owner_fd != fd_) {
+                // Core awaits a second result for ask_question. Closing this
+                // requester before a receipt fails _do_announce immediately.
+                if (m.start_conversation()) return false;
+                ::VoiceAssistantAnnounceFinished done;
+                done.set_success(false);
+                return Send(done);
             }
             if (state_.handle_voice_message) {
                 state_.handle_voice_message(
