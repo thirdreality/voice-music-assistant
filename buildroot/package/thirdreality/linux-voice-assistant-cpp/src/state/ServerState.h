@@ -40,6 +40,7 @@ class ServerState {
     std::atomic<double> volume{1.0};
 
     std::int64_t continue_conversation_delay_ns = 500'000'000LL;
+    int wake_pre_roll_ms = 200;
 
     // Runtime side effects are supplied by the application, never discovered
     // through concrete service pointers. Invoked on the main loop only.

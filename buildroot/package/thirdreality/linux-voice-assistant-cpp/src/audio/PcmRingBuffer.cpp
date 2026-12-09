@@ -77,6 +77,31 @@ std::size_t PcmRingBuffer::Read(std::int16_t* dst, std::size_t n) {
     return to_read;
 }
 
+std::size_t PcmRingBuffer::WritePosition() const noexcept {
+    return head_.load(std::memory_order_acquire);
+}
+
+void PcmRingBuffer::KeepLatest(std::size_t n) noexcept {
+    const std::size_t h = head_.load(std::memory_order_acquire);
+    const std::size_t t = tail_.load(std::memory_order_relaxed);
+    tail_.store(h - std::min(n, h - t), std::memory_order_release);
+}
+
+std::size_t PcmRingBuffer::KeepFrom(std::size_t position,
+                                  std::size_t pre_roll) noexcept {
+    const std::size_t h = head_.load(std::memory_order_acquire);
+    const std::size_t t = tail_.load(std::memory_order_relaxed);
+    const std::size_t available = h - t;
+    const std::size_t after_detection = h - position;
+    // If the marker has aged out (or history was cleared), keep everything
+    // still available. Subtraction works even when the counters wrap around.
+    const std::size_t keep = after_detection >= available
+        ? available
+        : after_detection + std::min(pre_roll, available - after_detection);
+    tail_.store(h - keep, std::memory_order_release);
+    return keep;
+}
+
 void PcmRingBuffer::Reset() noexcept {
     head_.store(0, std::memory_order_relaxed);
     tail_.store(0, std::memory_order_relaxed);
