@@ -326,7 +326,8 @@ void AudioCapture::ThreadLoopPulse() {
         reset_gain |= afe_reset_requested_.exchange(false, std::memory_order_acq_rel);
         if (reset_gain) processor_->ResetCaptureGain();
         reset_gain = false;
-        processor_->ProcessCapture(chunk, wake);
+        g_speaker_playing.store(processor_->ProcessCapture(chunk, wake).playback_active,
+                                std::memory_order_relaxed);
         if ((mic_muted_ptr_ && mic_muted_ptr_->load(std::memory_order_relaxed)) ||
             afe_reset_requested_.load(std::memory_order_acquire)) continue;
         for (PcmRingBuffer* tap : wake_taps_) {
@@ -452,6 +453,7 @@ void AudioCapture::ThreadLoopAlsa() {
             }
             frontend_failed = false;
             reset_frontend = false;
+            g_speaker_playing.store(output.playback_active, std::memory_order_relaxed);
             if ((mic_muted_ptr_ && mic_muted_ptr_->load(std::memory_order_relaxed)) ||
                 afe_reset_requested_.load(std::memory_order_acquire)) continue;
             for (PcmRingBuffer* tap : wake_taps_) tap->Write(output.wake.data(), period);
@@ -468,6 +470,7 @@ void AudioCapture::ThreadLoopAlsa() {
         if (reset_frontend) processor_->ResetCaptureGain();
         reset_frontend = false;
         const auto processed = processor_->ProcessCapture(mic, wake, render, linear);
+        g_speaker_playing.store(processed.playback_active, std::memory_order_relaxed);
         if ((mic_muted_ptr_ && mic_muted_ptr_->load(std::memory_order_relaxed)) ||
             afe_reset_requested_.load(std::memory_order_acquire)) continue;
 

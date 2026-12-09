@@ -35,8 +35,12 @@ class PcmRingBuffer {
 
     // Consumer-only: start at up to pre_roll samples before a previously
     // observed write position. Preserve ALL samples written since detection.
-    // Never rewind past data already consumed/cleared. Returns retained count.
-    std::size_t KeepFrom(std::size_t position, std::size_t pre_roll) noexcept;
+    // Never rewind past data already consumed or cleared.
+    struct RetainedAudio {
+        std::size_t samples;
+        std::size_t pre_roll_samples;
+    };
+    RetainedAudio KeepFrom(std::size_t position, std::size_t pre_roll) noexcept;
 
     // Only when the producer and consumer are stopped. Use KeepLatest(0)
     // to discard queued audio while capture is running.

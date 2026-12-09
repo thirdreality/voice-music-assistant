@@ -19,6 +19,9 @@ class PcmRingBuffer;
 class WebRtcProcessor;
 class AfeTestCapture;
 
+// True while the speaker itself is playing (music, speech or announcements).
+inline std::atomic<bool> g_speaker_playing{false};
+
 class AudioCapture {
    public:
     enum class Backend {

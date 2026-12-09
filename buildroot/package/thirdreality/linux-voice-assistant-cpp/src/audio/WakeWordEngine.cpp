@@ -145,7 +145,12 @@ void WakeWordEngine::ThreadLoop() {
             const std::size_t frames =
                 features_->Process(chunk.data(), got, feature_buf);
             if (frames > 0) {
+                const bool checked = checked_ != nullptr &&
+                                     checked_->load(std::memory_order_relaxed);
                 for (auto& model : active_micro) {
+                    if (model->config().id != "stop") {
+                        model->SetCutoffCap(checked ? 0.5f : 1.0f);
+                    }
                     float last_prob = 0.0f;
                     if (model->Process(feature_buf.data(), frames, &last_prob)) {
                         total_detections_.fetch_add(1, std::memory_order_relaxed);

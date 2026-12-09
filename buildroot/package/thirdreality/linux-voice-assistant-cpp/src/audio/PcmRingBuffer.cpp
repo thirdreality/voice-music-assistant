@@ -87,19 +87,18 @@ void PcmRingBuffer::KeepLatest(std::size_t n) noexcept {
     tail_.store(h - std::min(n, h - t), std::memory_order_release);
 }
 
-std::size_t PcmRingBuffer::KeepFrom(std::size_t position,
-                                  std::size_t pre_roll) noexcept {
+PcmRingBuffer::RetainedAudio PcmRingBuffer::KeepFrom(std::size_t position,
+                                                  std::size_t pre_roll) noexcept {
     const std::size_t h = head_.load(std::memory_order_acquire);
     const std::size_t t = tail_.load(std::memory_order_relaxed);
     const std::size_t available = h - t;
-    const std::size_t after_detection = h - position;
     // If the marker has aged out (or history was cleared), keep everything
-    // still available. Subtraction works even when the counters wrap around.
-    const std::size_t keep = after_detection >= available
-        ? available
-        : after_detection + std::min(pre_roll, available - after_detection);
+    // still available as post-detection audio. Both counts use the same head.
+    const std::size_t after_detection = std::min(h - position, available);
+    const std::size_t before_detection = std::min(pre_roll, available - after_detection);
+    const std::size_t keep = after_detection + before_detection;
     tail_.store(h - keep, std::memory_order_release);
-    return keep;
+    return {keep, before_detection};
 }
 
 void PcmRingBuffer::Reset() noexcept {

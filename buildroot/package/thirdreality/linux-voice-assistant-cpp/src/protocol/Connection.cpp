@@ -250,8 +250,10 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
             resp.set_manufacturer("ThirdReality");
             resp.set_model("Linux Voice Assistant");
 
+            // Bit 7: can send the audio from before a wake, so Home Assistant
+            // can check the wake word. HA asks for it only when it can.
             constexpr std::uint32_t kVoiceFeatureFlags =
-                (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5);
+                (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 7);
             resp.set_voice_assistant_feature_flags(kVoiceFeatureFlags);
 
             return Send(resp);
@@ -383,6 +385,7 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
                      peer_label_.c_str(), m.subscribe() ? 1 : 0,
                      m.flags());
             voice_subscribed_ = m.subscribe();
+            state_.wake_check_wanted.store(m.subscribe() && (m.flags() & 8u) != 0);
             if (voice_subscribed_) {
                 state_.FlushPendingNotifications();
             }

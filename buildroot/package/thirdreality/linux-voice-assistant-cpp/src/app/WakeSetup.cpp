@@ -262,6 +262,8 @@ void Application::StartWakeDetection() {
         satellite->OnWakeDetected(model_id, prob);
     });
 
+    wakeword_engine->SetCheckedFlag(&state.wake_check_wanted);
+
     SetSignalWakeEngine(wakeword_engine.get());
 
     if (!wakeword_engine->Start()) {

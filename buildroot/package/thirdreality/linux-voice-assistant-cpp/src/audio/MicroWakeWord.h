@@ -50,6 +50,11 @@ class MicroWakeWord {
         far_end_telemetry_.store(active, std::memory_order_relaxed);
     }
 
+    // Upper limit on the cutoff, used to listen more loosely while Home
+    // Assistant double-checks every wake. 1.0 means no limit.
+    void SetCutoffCap(float v) noexcept {
+        cutoff_cap_.store(v, std::memory_order_relaxed);
+    }
     void SetProbabilityCutoff(float v) noexcept {
         cutoff_live_.store(v, std::memory_order_relaxed);
     }
@@ -74,6 +79,7 @@ class MicroWakeWord {
 
     // Set on the main thread, read on the wake-word thread.
     std::atomic<float> cutoff_live_{0.85f};
+    std::atomic<float> cutoff_cap_{1.0f};
 
     TfliteRuntime runtime_;
 

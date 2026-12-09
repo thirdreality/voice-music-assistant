@@ -40,7 +40,8 @@ class Satellite {
               lva::audio::WakeWordEngine& engine,
               lva::audio::IAudioPlayer* announce_player,
               lva::audio::IAudioPlayer& music_player,
-              std::function<void(bool)> duck_sendspin);
+              std::function<void(bool)> duck_sendspin,
+              std::function<bool()> sendspin_playing = {});
     ~Satellite();
 
     Satellite(const Satellite&)            = delete;
@@ -74,10 +75,16 @@ class Satellite {
     bool IsIdle() const;
 
    private:
-    void StartPipeline(const std::string& wake_word_phrase,
-                       std::size_t capture_position,
-                       std::chrono::steady_clock::time_point detected_at);
-    void OpenStreamToHa(const std::string& wake_word_phrase);
+    struct PendingWake {
+        std::string model_id;
+        float       prob = 0.0f;
+        std::size_t capture_position = 0;
+        std::chrono::steady_clock::time_point detected_at{};
+    };
+
+    void StartPipeline(const PendingWake& wake);
+    void OpenStreamToHa(const std::string& wake_word_phrase, const PendingWake& wake,
+                        std::uint32_t wake_audio_bytes);
     std::string WakeWordPhraseFor(const std::string& model_id) const;
     void StopAudioStreaming();
     // Open the mic and ask HA to start listening (continued conversation).
@@ -123,7 +130,7 @@ class Satellite {
         ha_user_speaking_ = false;
     }
     void CheckHaWatchdog();
-    void ResetHaPipeline(const char* reason);
+    void ResetHaPipeline(const char* reason, bool notify_ha = true);
 
     void StartTimerRing(const std::string& timer_id);
     void StopTimerRing();
@@ -131,16 +138,11 @@ class Satellite {
     void Duck();
     void Unduck();
 
-
-    struct PendingWake {
-        std::string model_id;
-        float       prob = 0.0f;
-        std::size_t capture_position = 0;
-        std::chrono::steady_clock::time_point detected_at{};
-    };
+    void EndCheckedWake(const char* reason, bool accepted, bool notify_ha = true);
 
     lva::audio::IAudioPlayer* music_player_;
     std::function<void(bool)> duck_sendspin_;
+    std::function<bool()> sendspin_playing_;
     lva::state::ServerState&    state_;
     lva::audio::PcmRingBuffer&  mic_ring_;
     lva::audio::WakeWordEngine& engine_;
@@ -152,6 +154,7 @@ class Satellite {
     std::optional<PendingWake> pending_wake_;
     std::chrono::steady_clock::time_point wake_detected_at_{};
     bool first_audio_pending_ = false;
+    std::chrono::steady_clock::time_point wake_verification_deadline_{};
 
     std::atomic<bool> pending_stop_{false};
 
