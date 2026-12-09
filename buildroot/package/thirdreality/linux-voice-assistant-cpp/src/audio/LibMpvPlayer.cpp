@@ -423,7 +423,20 @@ bool LibMpvPlayer::Play(const std::string& url,
         done_callback_ = std::move(done_callback);
     }
 
-    const char* args[] = {"loadfile", url.c_str(), "replace", nullptr};
+    if (!LoadEntry(url, "replace")) return FailPlay();
+    int no = 0;
+    if (const int rc = mpv_set_property(mpv_, "pause", MPV_FORMAT_FLAG, &no);
+        rc < 0) {
+        LVA_LOGW(kTag, "clear pause failed: %s", mpv_error_string(rc));
+        return FailPlay();
+    }
+    SetState(PlayerState::kLoading);
+    LVA_LOGI(kTag, "Play: %s", url.c_str());
+    return true;
+}
+
+bool LibMpvPlayer::LoadEntry(const std::string& url, const char* mode) {
+    const char* args[] = {"loadfile", url.c_str(), mode, nullptr};
     mpv_node result{};
     std::int64_t requested_entry_id = -1;
     const int rc = mpv_command_ret(mpv_, args, &result);
@@ -441,17 +454,27 @@ bool LibMpvPlayer::Play(const std::string& url,
     if (rc < 0 || requested_entry_id < 0) {
         LVA_LOGE(kTag, "loadfile(%s) failed: %s", url.c_str(),
                  rc < 0 ? mpv_error_string(rc) : "missing playlist entry ID");
-        return FailPlay();
+        return false;
     }
     requested_entry_ids_.insert(requested_entry_id);
-    int no = 0;
-    if (const int rc = mpv_set_property(mpv_, "pause", MPV_FORMAT_FLAG, &no);
-        rc < 0) {
-        LVA_LOGW(kTag, "clear pause failed: %s", mpv_error_string(rc));
-        return FailPlay();
+    return true;
+}
+
+bool LibMpvPlayer::Enqueue(const std::string& url) {
+    if (requested_entry_ids_.empty() && !drain_pending_) return Play(url);
+    // mpv appends without restarting/unpausing an active entry. append-play
+    // also handles the gap between mpv reaching EOF and our main loop seeing it.
+    if (!LoadEntry(url, "append-play")) return false;
+    if (drain_pending_) {
+        // The playlist grew while the last entry's audio tail was draining.
+        // Preserve its chain completion until the new last entry has drained.
+        {
+            std::lock_guard<std::mutex> lk(cb_mutex_);
+            done_callback_ = std::move(drain_callback_);
+        }
+        CancelDrain();
+        if (State() != PlayerState::kPaused) SetState(PlayerState::kLoading);
     }
-    SetState(PlayerState::kLoading);
-    LVA_LOGI(kTag, "Play: %s", url.c_str());
     return true;
 }
 

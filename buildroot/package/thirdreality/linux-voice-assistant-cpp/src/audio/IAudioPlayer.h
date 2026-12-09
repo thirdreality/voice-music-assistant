@@ -29,6 +29,9 @@ class IAudioPlayer {
     virtual bool Play(const std::string& url,
                       DoneCallback done_callback = {}) = 0;
 
+    // Append to the music playlist, starting playback when it is empty.
+    virtual bool Enqueue(const std::string&) { return false; }
+
     virtual void Pause()  = 0;
     virtual void Resume() = 0;
 

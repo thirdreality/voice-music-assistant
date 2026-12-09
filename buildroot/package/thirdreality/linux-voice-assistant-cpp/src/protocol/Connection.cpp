@@ -26,7 +26,7 @@ namespace {
 constexpr const char* kTag = "conn";
 
 constexpr std::uint32_t kApiVersionMajor = 1;
-constexpr std::uint32_t kApiVersionMinor = 10;
+constexpr std::uint32_t kApiVersionMinor = 11;  // Explicit media-player feature flags, including enqueue.
 
 constexpr std::size_t kMaxReadBufferBytes = 1u * 1024u * 1024u;
 constexpr std::size_t kMaxWriteBufferBytes = 512u * 1024u;

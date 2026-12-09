@@ -31,6 +31,7 @@ class LibMpvPlayer final : public IAudioPlayer {
 
     bool        Play(const std::string& url,
                      DoneCallback done_callback = {}) override;
+    bool        Enqueue(const std::string& url) override;
     void        Pause()  override;
     void        Resume() override;
     void        Stop()   override;
@@ -59,6 +60,7 @@ class LibMpvPlayer final : public IAudioPlayer {
 
     void        SetState(PlayerState new_state);
     bool        FailPlay();
+    bool        LoadEntry(const std::string& url, const char* mode);
 
     mpv_handle* mpv_      = nullptr;
     int  wakeup_read_fd_  = -1;

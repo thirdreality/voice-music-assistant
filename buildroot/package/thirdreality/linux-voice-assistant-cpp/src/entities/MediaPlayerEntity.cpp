@@ -20,8 +20,7 @@ constexpr const char* kTag         = "media";
 constexpr const char* kObjectId    = "linux_voice_assistant_media_player";
 constexpr const char* kDisplayName = "Media Player";
 
-// aioesphomeapi MediaPlayerEntityFeature. HA ignores this below API 1.11
-// and uses the same fixed set; keep them equal.
+// aioesphomeapi MediaPlayerEntityFeature, used by HA from native API 1.11.
 constexpr std::uint32_t kFeaturePause         = 1u << 0;
 constexpr std::uint32_t kFeatureVolumeSet     = 1u << 2;
 constexpr std::uint32_t kFeatureVolumeMute    = 1u << 3;
@@ -30,10 +29,11 @@ constexpr std::uint32_t kFeatureStop          = 1u << 12;
 constexpr std::uint32_t kFeaturePlay          = 1u << 14;
 constexpr std::uint32_t kFeatureBrowseMedia   = 1u << 17;
 constexpr std::uint32_t kFeatureMediaAnnounce = 1u << 20;
+constexpr std::uint32_t kFeatureMediaEnqueue  = 1u << 21;
 constexpr std::uint32_t kFeatureFlags =
     kFeaturePause | kFeatureVolumeSet | kFeatureVolumeMute |
     kFeaturePlayMedia | kFeatureStop | kFeaturePlay | kFeatureBrowseMedia |
-    kFeatureMediaAnnounce;
+    kFeatureMediaAnnounce | kFeatureMediaEnqueue;
 
 constexpr const char* kSendspinUriPrefix = "sendspin://";
 
@@ -233,6 +233,7 @@ void MediaPlayerEntity::PlaySendspinUri(const std::string& uri) {
         player_->State() != lva::audio::PlayerState::kIdle) {
         player_->Stop();
     }
+    last_source_ = Source::kSendspin;  // also covers the wait for the first stream
     if (target == "current") {
         sendspin_->Play();
     } else {
@@ -371,9 +372,26 @@ void MediaPlayerEntity::OnCommand(
                 LVA_LOGI(kTag, "command: STOP");
                 auto* command_player = CommandPlayer();
                 if (command_player != nullptr) command_player->Stop();
-                play_state_ = PlayState::kIdle;
+                play_state_ = CurrentPlayState();
                 state_changed = true;
                 break;
+            }
+            case ::MEDIA_PLAYER_COMMAND_ENQUEUE: {
+                // The native entity owns the local music playlist. Group
+                // enqueues belong to the separate Music Assistant player.
+                // A paused group or a newly selected group has no active PCM yet.
+                const bool group_selected = sendspin_ &&
+                    (SendspinActive() || last_source_ == Source::kSendspin ||
+                     (last_source_ == Source::kNone && sendspin_->IsGroupPlaying()));
+                if (!cmd.has_media_url() || cmd.media_url().empty() || cmd.announcement() ||
+                    cmd.media_url().rfind(kSendspinUriPrefix, 0) == 0 || group_selected) {
+                    LVA_LOGW(kTag, "enqueue is supported for the local music source");
+                } else if (player_ == nullptr || !player_->Enqueue(cmd.media_url())) {
+                    LVA_LOGW(kTag, "could not append music to the local playlist");
+                }
+                // Even a rejected append must not fall through to loadfile replace.
+                EmitState(sink);
+                return;
             }
             case ::MEDIA_PLAYER_COMMAND_MUTE:
                 state_changed = true;
@@ -412,6 +430,8 @@ void MediaPlayerEntity::OnCommand(
             }
             if (target == nullptr || !target->Play(cmd.media_url())) {
                 LVA_LOGW(kTag, "PLAY_MEDIA could not start: %s", cmd.media_url().c_str());
+            } else if (!announcement) {
+                last_source_ = Source::kMpv;
             }
             play_state_ = CurrentPlayState();
             state_changed = true;
