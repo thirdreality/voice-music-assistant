@@ -20,6 +20,7 @@ with tempfile.TemporaryDirectory(prefix="lva-capture-") as tmp:
                     "-DWEBRTC_POSIX", "-I", src, "-I", sysroot / "usr/include/webrtc-audio-processing-1",
                     *(src / (name + ".cpp") for name in sources),
                     "-Wl,--wrap=snd_pcm_open,--wrap=snd_pcm_close,--wrap=snd_pcm_readi",
+                    "-Wl,--wrap=pa_mainloop_iterate,--wrap=pa_stream_peek,--wrap=pa_stream_drop",
                     "-ltr_afe", "-lwebrtc-audio-processing-1", "-lpulse", "-lasound",
                     "-o", binary], check=True)
     run = ["qemu-aarch64-static", "-L", sysroot, binary]
@@ -49,7 +50,10 @@ monitor_loop() {
     assert attempts.read_text().splitlines() == ["0", "1", "3", "5", "6", "8"]
 
     socket = tmp / "native"
-    env = dict(os.environ, PULSE_SERVER="unix:" + str(socket), PULSE_RUNTIME_PATH=str(tmp))
+    # A desktop PulseAudio daemon can already own org.PulseAudio1 on the
+    # host session bus. This fixture only uses its private Unix socket.
+    env = dict(os.environ, PULSE_SERVER="unix:" + str(socket), PULSE_RUNTIME_PATH=str(tmp),
+               DBUS_SESSION_BUS_ADDRESS="unix:path=" + str(tmp / "unused-bus"))
     def start_server():
         return subprocess.Popen(["pulseaudio", "-n", "--daemonize=no", "--use-pid-file=no",
                                  "--exit-idle-time=-1", "-L", "module-null-sink sink_name=captureqa",
@@ -62,6 +66,8 @@ monitor_loop() {
     server = start_server()
     try:
         for _ in range(100):
+            if server.poll() is not None:
+                raise RuntimeError(f"private PulseAudio exited with status {server.returncode}")
             if socket.exists():
                 break
             time.sleep(0.05)
@@ -74,4 +80,4 @@ monitor_loop() {
             assert child.wait(timeout=10) == 0
     finally:
         stop_server(server)
-    print("Capture recovery: 10 open failures, 10 read failures, 10 timeouts, local STT stall and Pulse reconnect passed")
+    print("Capture recovery: 10 open failures, 10 read failures, 10 timeouts, local STT stall, Pulse reconnect and five mic privacy boundaries passed")

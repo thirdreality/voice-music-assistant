@@ -32,7 +32,9 @@ void Application::BindPreferenceEffects() {
             },
         .muted_changed =
             [this](bool muted) {
-                if (audio_capture) audio_capture->ResetAfeOnNextFrame();
+                if (audio_capture) audio_capture->SetMicMuted(muted);
+                if (wakeword_engine) wakeword_engine->DiscardCaptureHistory();
+                if (linear_wakeword_engine) linear_wakeword_engine->DiscardCaptureHistory();
                 if (mic_mute_gpio) mic_mute_gpio->SyncToHardware(muted);
                 if (muted && satellite) satellite->OnMicMuted();
                 if (mute_switch_entity) mute_switch_entity->BroadcastState();

@@ -166,7 +166,7 @@ bool Application::SetupAudio() {
             state.preferences.mic_noise_suppression, aec_enabled);
         audio_capture->SetProcessor(webrtc_processor.get());
     }
-    audio_capture->SetMicMuteSource(&state.mic_muted);
+    audio_capture->SetMicMuted(state.mic_muted.load(std::memory_order_relaxed));
 
     if (!cli.stt_dump_dir.empty() && ::mkdir(cli.stt_dump_dir.c_str(), 0700) != 0) {
         LVA_LOGE(kTag, "create new STT dump directory %s: %s",

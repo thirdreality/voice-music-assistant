@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -69,11 +70,7 @@ class AudioCapture {
 
     void SetProcessor(WebRtcProcessor* processor);
     void SetAfeNoiseLevel(int noise);
-    void ResetAfeOnNextFrame();
-
-    void SetMicMuteSource(const std::atomic<bool>* muted) {
-        mic_muted_ptr_ = muted;
-    }
+    void SetMicMuted(bool muted);
 
     bool Start();
 
@@ -92,10 +89,10 @@ class AudioCapture {
     }
 
    private:
-    void CaptureLoop();
+    void CaptureLoop(std::uint64_t epoch);
     bool OpenAlsa();
-    void ThreadLoopPulse();
-    void ThreadLoopAlsa();
+    void ThreadLoopPulse(std::uint64_t epoch);
+    void ThreadLoopAlsa(std::uint64_t epoch);
 
     std::optional<PcmRingBuffer::CaptureRange> PublishSpeech(
         const std::int16_t* speech, const std::int16_t* raw, std::size_t n);
@@ -111,9 +108,11 @@ class AudioCapture {
     std::unique_ptr<tr_afe::Frontend> frontend_;
     std::unique_ptr<AfeTestCapture> test_capture_;
     std::atomic<int> afe_noise_{0};
-    std::atomic<bool> afe_reset_requested_{false};
-
-    const std::atomic<bool>* mic_muted_ptr_ = nullptr;
+    // Odd epochs are muted. Each edge invalidates both in-flight samples and
+    // the backend's queued input, even if two edges occur between reads.
+    std::atomic<std::uint64_t> mic_epoch_{0};
+    std::mutex publication_mutex_;
+    bool test_take_started_ = false;
 
     void*                    alsa_handle_ = nullptr;
 

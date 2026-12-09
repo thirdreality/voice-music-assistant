@@ -81,8 +81,14 @@ void AudioCapture::SetAfeNoiseLevel(int noise) {
     afe_noise_.store(noise, std::memory_order_relaxed);
 }
 
-void AudioCapture::ResetAfeOnNextFrame() {
-    afe_reset_requested_.store(true, std::memory_order_release);
+void AudioCapture::SetMicMuted(bool muted) {
+    // After this returns the main loop can safely clear outstanding detections
+    // and history. An old capture period can no longer publish into any tap.
+    std::lock_guard<std::mutex> lock(publication_mutex_);
+    const auto epoch = mic_epoch_.load(std::memory_order_relaxed);
+    if (static_cast<bool>(epoch & 1u) != muted) {
+        mic_epoch_.store(epoch + 1, std::memory_order_release);
+    }
 }
 
 AudioCapture::~AudioCapture() {
@@ -96,6 +102,7 @@ bool AudioCapture::Start() {
     }
     stop_requested_.store(false, std::memory_order_relaxed);
     samples_captured_.store(0, std::memory_order_relaxed);
+    test_take_started_ = false;
     dropped_samples_  = 0;
     last_drop_log_at_ = 0;
 
@@ -135,11 +142,12 @@ bool AudioCapture::Start() {
         processor_ = bypass_processor_.get();
     }
 
+    const auto epoch = mic_epoch_.load(std::memory_order_acquire);
     // A requested QA take must report a setup failure to its caller.
     if (!opts_.test_capture_dir.empty() && !OpenAlsa()) return false;
     interrupted_.store(false, std::memory_order_relaxed);
     running_.store(true, std::memory_order_relaxed);
-    thread_ = std::thread(&AudioCapture::CaptureLoop, this);
+    thread_ = std::thread(&AudioCapture::CaptureLoop, this, epoch);
     return true;
 }
 
@@ -215,7 +223,7 @@ bool AudioCapture::OpenAlsa() {
         return false;
     }
 
-    if (!opts_.test_capture_dir.empty()) {
+    if (!opts_.test_capture_dir.empty() && !test_capture_) {
         if (rate != tr_afe::kSampleRate || opts_.alsa_channels != AfeTestCapture::kChannels ||
             opts_.frames_per_read != tr_afe::kFrameSamples || opts_.mic_channel > 1) {
             LVA_LOGE(kTag, "AFE QA capture needs 16000 Hz, four channels and 160-sample frames");
@@ -246,19 +254,26 @@ bool AudioCapture::OpenAlsa() {
     return true;
 }
 
-void AudioCapture::CaptureLoop() {
+void AudioCapture::CaptureLoop(std::uint64_t epoch) {
     auto retry = std::chrono::milliseconds(250);
     while (!stop_requested_.load(std::memory_order_relaxed)) {
         read_frames_ = false;
         if (opts_.backend == Backend::kAlsa) {
-            if (alsa_handle_ || OpenAlsa()) ThreadLoopAlsa();
+            if (alsa_handle_ || OpenAlsa()) ThreadLoopAlsa(epoch);
         } else {
-            ThreadLoopPulse();
+            ThreadLoopPulse(epoch);
         }
         if (stop_requested_.load(std::memory_order_relaxed)) break;
-        interrupted_.store(true, std::memory_order_release);
         g_speaker_playing.store(false, std::memory_order_relaxed);
         if (processor_) processor_->ResetEcho();
+        // Opening a fresh capture stream discards all unread server/driver
+        // backlog, including any Pulse fragment still held by the old stream.
+        const auto current_epoch = mic_epoch_.load(std::memory_order_acquire);
+        if (current_epoch != epoch) {
+            epoch = current_epoch;
+            continue;
+        }
+        interrupted_.store(true, std::memory_order_release);
         // Preserve a completed diagnostic take; the next open records live audio only.
         if (test_capture_) {
             test_capture_.reset();
@@ -272,6 +287,7 @@ void AudioCapture::CaptureLoop() {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
         retry = std::min(retry * 2, std::chrono::milliseconds(4000));
+        epoch = mic_epoch_.load(std::memory_order_acquire);
     }
 }
 
@@ -324,7 +340,7 @@ std::optional<PcmRingBuffer::CaptureRange> AudioCapture::PublishSpeech(
     return capture;
 }
 
-void AudioCapture::ThreadLoopPulse() {
+void AudioCapture::ThreadLoopPulse(std::uint64_t epoch) {
     std::vector<std::int16_t> chunk(opts_.frames_per_read);
     std::vector<std::int16_t> wake(chunk.size());
     const bool paired = ring_.ChannelCount() == 2;
@@ -348,8 +364,9 @@ void AudioCapture::ThreadLoopPulse() {
     std::size_t filled = 0;
     const char* data = nullptr;
     std::size_t available = 0;
-    bool reset_gain = true;
-    while (!stop_requested_.load(std::memory_order_relaxed) && Clock::now() < deadline) {
+    processor_->ResetCaptureGain();
+    while (!stop_requested_.load(std::memory_order_relaxed) &&
+           mic_epoch_.load(std::memory_order_acquire) == epoch && Clock::now() < deadline) {
         if (pa_mainloop_iterate(loop.get(), 0, nullptr) < 0) break;
         const auto state = pa_context_get_state(context.get());
         if (!PA_CONTEXT_IS_GOOD(state)) break;
@@ -386,18 +403,12 @@ void AudioCapture::ThreadLoopPulse() {
         filled = 0;
         // Keep the capture device running but discard muted input before it
         // reaches processing, STT, wake-word taps or the HA audio ring.
-        if (mic_muted_ptr_ && mic_muted_ptr_->load(std::memory_order_relaxed)) {
-            reset_gain = true;
-            continue;
-        }
-        reset_gain |= afe_reset_requested_.exchange(false, std::memory_order_acq_rel);
-        if (reset_gain) processor_->ResetCaptureGain();
-        reset_gain = false;
+        if (epoch & 1u) continue;
         if (paired) std::copy(chunk.begin(), chunk.end(), raw.begin());
         const auto processed = processor_->ProcessCapture(chunk, wake);
         g_speaker_playing.store(processed.playback_active, std::memory_order_relaxed);
-        if ((mic_muted_ptr_ && mic_muted_ptr_->load(std::memory_order_relaxed)) ||
-            afe_reset_requested_.load(std::memory_order_acquire)) continue;
+        std::lock_guard<std::mutex> publish(publication_mutex_);
+        if (mic_epoch_.load(std::memory_order_acquire) != epoch) continue;
         // Publish the HA frames before the detector can mark their position.
         const auto capture = PublishSpeech(chunk.data(), raw.data(), chunk.size());
         for (PcmRingBuffer* tap : wake_taps_) {
@@ -405,7 +416,8 @@ void AudioCapture::ThreadLoopPulse() {
         }
     }
 
-    if (!stop_requested_.load(std::memory_order_relaxed)) {
+    if (!stop_requested_.load(std::memory_order_relaxed) &&
+        mic_epoch_.load(std::memory_order_acquire) == epoch) {
         LVA_LOGW(kTag, "pulse input interrupted: %s",
                  Clock::now() >= deadline ? "capture timeout" : pa_strerror(pa_context_errno(context.get())));
     }
@@ -414,7 +426,7 @@ void AudioCapture::ThreadLoopPulse() {
     LVA_LOGD(kTag, "pulse thread exiting");
 }
 
-void AudioCapture::ThreadLoopAlsa() {
+void AudioCapture::ThreadLoopAlsa(std::uint64_t epoch) {
     const std::size_t period = opts_.frames_per_read;
     const unsigned    nch    = opts_.alsa_channels;
     std::vector<std::int16_t> il(period * nch);
@@ -439,11 +451,15 @@ void AudioCapture::ThreadLoopAlsa() {
     bool frontend_failed = false;
 
     snd_pcm_t* pcm = static_cast<snd_pcm_t*>(alsa_handle_);
-    if (test_capture_) test_capture_->Begin();
+    if (test_capture_ && !test_take_started_) {
+        test_capture_->Begin();
+        test_take_started_ = true;
+    }
     auto deadline = Clock::now() + kInputTimeout;
 
     while (!stop_requested_.load(std::memory_order_relaxed)) {
-        if (pcm == nullptr || Clock::now() >= deadline) break;
+        if (pcm == nullptr || Clock::now() >= deadline ||
+            mic_epoch_.load(std::memory_order_acquire) != epoch) break;
 
         snd_pcm_sframes_t r = ::snd_pcm_readi(pcm, il.data(), period);
         const bool record_test_frame = test_capture_ && test_capture_->WantsFrame();
@@ -494,10 +510,7 @@ void AudioCapture::ThreadLoopAlsa() {
 
         deadline = Clock::now() + kInputTimeout;
         read_frames_ = true;
-        if (mic_muted_ptr_ && mic_muted_ptr_->load(std::memory_order_relaxed)) {
-            reset_frontend = true;
-            continue;
-        }
+        if (epoch & 1u) continue;
         for (std::size_t i = 0; i < period; ++i) {
             const std::int16_t* row = il.data() + i * nch;
             mic[i] = row[mic_ch];
@@ -513,7 +526,6 @@ void AudioCapture::ThreadLoopAlsa() {
             }
         }
 
-        reset_frontend |= afe_reset_requested_.exchange(false, std::memory_order_acq_rel);
         const bool gap_before = reset_frontend;
         const int noise_level = afe_noise_.load(std::memory_order_relaxed);
         if (frontend_) {
@@ -534,8 +546,8 @@ void AudioCapture::ThreadLoopAlsa() {
             frontend_failed = false;
             reset_frontend = false;
             g_speaker_playing.store(output.playback_active, std::memory_order_relaxed);
-            if ((mic_muted_ptr_ && mic_muted_ptr_->load(std::memory_order_relaxed)) ||
-                afe_reset_requested_.load(std::memory_order_acquire)) continue;
+            std::lock_guard<std::mutex> publish(publication_mutex_);
+            if (mic_epoch_.load(std::memory_order_acquire) != epoch) continue;
             const auto capture = PublishSpeech(output.speech.data(), mic.data(), period);
             for (PcmRingBuffer* tap : wake_taps_) tap->Write(output.wake.data(), period, capture);
             if (record_test_frame) {
@@ -552,8 +564,8 @@ void AudioCapture::ThreadLoopAlsa() {
         if (paired) std::copy(mic.begin(), mic.end(), raw.begin());
         const auto processed = processor_->ProcessCapture(mic, wake, render, linear);
         g_speaker_playing.store(processed.playback_active, std::memory_order_relaxed);
-        if ((mic_muted_ptr_ && mic_muted_ptr_->load(std::memory_order_relaxed)) ||
-            afe_reset_requested_.load(std::memory_order_acquire)) continue;
+        std::lock_guard<std::mutex> publish(publication_mutex_);
+        if (mic_epoch_.load(std::memory_order_acquire) != epoch) continue;
 
         const auto capture = PublishSpeech(mic.data(), raw.data(), period);
         for (PcmRingBuffer* tap : wake_taps_) tap->Write(wake.data(), period, capture);
@@ -571,7 +583,7 @@ void AudioCapture::ThreadLoopAlsa() {
         }
     }
 
-    if (test_capture_) test_capture_->Seal();
+    if (test_capture_ && mic_epoch_.load(std::memory_order_acquire) == epoch) test_capture_->Seal();
 
     // The capture thread owns handle teardown (see Stop()).
     if (pcm != nullptr) {

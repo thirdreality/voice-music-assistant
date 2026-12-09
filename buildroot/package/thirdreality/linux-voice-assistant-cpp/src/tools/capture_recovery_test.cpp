@@ -4,6 +4,8 @@
 #include "satellite/LocalStt.h"
 
 #include <alsa/asoundlib.h>
+#include <pulse/pulseaudio.h>
+#include <array>
 #include <algorithm>
 #include <atomic>
 #include <cassert>
@@ -20,6 +22,18 @@ enum class Input { silence, speech, failed, stalled };
 std::atomic<Input> input{Input::silence};
 std::atomic<bool> fail_open{false};
 std::atomic<int> opens{0}, handles{0}, reads{0};
+
+// Inject fragments between two Pulse mainloop iterations, or hold a successful
+// ALSA read after the driver picked up its frame and before it returns to LVA.
+std::atomic<bool> pulse_edge{}, freeze_next{}, frozen{}, release_read{};
+std::atomic<unsigned> payload_samples{}, delivered{}, ready_polls{};
+std::array<std::int16_t, 3200> fragment{};
+
+void PauseForEdge() {
+    if (!freeze_next.exchange(false)) return;
+    frozen.store(true);
+    while (!release_read.load()) std::this_thread::sleep_for(1ms);
+}
 
 template <class Predicate> void Wait(Predicate ready) {
     const auto deadline = std::chrono::steady_clock::now() + 8s;
@@ -65,8 +79,7 @@ void TestAlsa(Input fault, bool missing) {
     options.alsa_device = "null";
     options.ref_channels = {-1, -1};
     AudioCapture capture(options, ring);
-    std::atomic<bool> muted{false};
-    capture.SetMicMuteSource(&muted);
+    capture.SetMicMuted(false);
     input = Input::speech;
     fail_open = missing;
     assert(capture.Start());
@@ -80,12 +93,12 @@ void TestAlsa(Input fault, bool missing) {
     input = Input::silence;
     fail_open = false;
     const auto attempts = opens.load();
-    muted = true;
+    capture.SetMicMuted(true);
     const auto before_read = reads.load();
     capture.AcknowledgeInterruption();
     Wait([&] { return reads.load() > before_read + 3; });
     assert(ring.Size() == 0 && opens == attempts + 1 && handles == 1);
-    muted = false;
+    capture.SetMicMuted(false);
     Wait([&] { return ring.Size() >= 160; });
     std::int16_t buffer[160];
     assert(ring.Read(buffer, 160) == 160);
@@ -97,6 +110,73 @@ void TestAlsa(Input fault, bool missing) {
     assert(std::chrono::steady_clock::now() - stop < 500ms && handles == 0);
 }
 
+void TestPulseBoundary(bool mute_first, unsigned old_samples) {
+    // A stereo ring exposes both the enhanced and unmodified microphone lanes.
+    PcmRingBuffer ring(16000, PcmRingBuffer::Channels::kStereo), tap(16000), wake(16000);
+    AudioCapture::Options options;
+    options.frames_per_read = 1600;
+    AudioCapture capture(options, ring);
+    capture.AddTap(tap);
+    capture.AddWakeTap(wake);
+    capture.SetMicMuted(mute_first);
+    pulse_edge = true;
+    ready_polls = 0;
+    release_read = false;
+    frozen = false;
+    delivered = 0;
+    fragment.fill(12000);
+    assert(capture.Start());
+    Wait([] { return ready_polls > 0; });
+    payload_samples = old_samples;
+    // The previous fragment has reached the real capture loop. For a long
+    // fragment there are still unconsumed samples owned by the old connection.
+    Wait([] { return frozen.load(); });
+    if (!mute_first) capture.SetMicMuted(true);
+    capture.SetMicMuted(false);
+    ring.KeepLatest(0);
+    tap.KeepLatest(0);
+    wake.KeepLatest(0);
+    const auto previous = ready_polls.load();
+    release_read = true;
+    Wait([&] { return ready_polls > previous + 2; });
+    fragment.fill(0);
+    payload_samples = 3200;
+    Wait([&] { return ring.Size() >= 3200; });
+    capture.Stop();
+    std::array<std::int16_t, 6400> pcm;
+    for (auto* output : {&ring, &tap, &wake}) {
+        const auto got = output->Read(pcm.data(), pcm.size());
+        assert(got >= 1600);
+        assert(std::all_of(pcm.begin(), pcm.begin() + got, [](auto value) { return value == 0; }));
+    }
+    assert(!capture.Interrupted());
+    pulse_edge = false;
+}
+
+void TestAlsaBoundary(bool mute_first) {
+    PcmRingBuffer ring(16000, PcmRingBuffer::Channels::kStereo);
+    AudioCapture::Options options;
+    options.backend = AudioCapture::Backend::kAlsa;
+    options.alsa_device = "null";
+    options.ref_channels = {-1, -1};
+    AudioCapture capture(options, ring);
+    capture.SetMicMuted(mute_first);
+    input = Input::speech;
+    release_read = false;
+    frozen = false;
+    freeze_next = true;
+    assert(capture.Start());
+    Wait([] { return frozen.load(); });
+    if (!mute_first) capture.SetMicMuted(true);
+    capture.SetMicMuted(false);
+    input = Input::silence;
+    release_read = true;
+    Wait([&] { return ring.Size() >= 320; });
+    capture.Stop();
+    std::array<std::int16_t, 320> pcm;
+    assert(ring.Read(pcm.data(), pcm.size()) == pcm.size());
+    assert(std::all_of(pcm.begin(), pcm.end(), [](auto value) { return value == 0; }));
+}
 void TestPulse() {
     PcmRingBuffer ring(16000);
     AudioCapture::Options options;
@@ -116,6 +196,26 @@ void TestPulse() {
 }
 }  // namespace
 
+extern "C" int __real_pa_mainloop_iterate(pa_mainloop*, int, int*);
+extern "C" int __wrap_pa_mainloop_iterate(pa_mainloop* loop, int block, int* result) {
+    if (pulse_edge) PauseForEdge();
+    return __real_pa_mainloop_iterate(loop, block, result);
+}
+extern "C" int __real_pa_stream_peek(pa_stream*, const void**, size_t*);
+extern "C" int __wrap_pa_stream_peek(pa_stream* stream, const void** data, size_t* size) {
+    if (!pulse_edge) return __real_pa_stream_peek(stream, data, size);
+    ++ready_polls;
+    const auto samples = payload_samples.exchange(0);
+    *size = samples * sizeof(std::int16_t);
+    *data = samples ? fragment.data() : nullptr;
+    if (samples && ++delivered == 1) freeze_next = true;
+    return 0;
+}
+extern "C" int __real_pa_stream_drop(pa_stream*);
+extern "C" int __wrap_pa_stream_drop(pa_stream* stream) {
+    return pulse_edge ? 0 : __real_pa_stream_drop(stream);
+}
+
 extern "C" int __real_snd_pcm_open(snd_pcm_t**, const char*, snd_pcm_stream_t, int);
 extern "C" int __wrap_snd_pcm_open(snd_pcm_t** pcm, const char* name, snd_pcm_stream_t stream, int mode) {
     assert(mode & SND_PCM_NONBLOCK);
@@ -134,6 +234,7 @@ extern "C" snd_pcm_sframes_t __wrap_snd_pcm_readi(snd_pcm_t*, void* data, snd_pc
     std::this_thread::sleep_for(1ms);
     ++reads;
     const auto mode = input.load();
+    PauseForEdge();
     if (mode == Input::failed) return -ENODEV;
     if (mode == Input::stalled) return -EAGAIN;
     std::fill_n(static_cast<std::int16_t*>(data), frames * 4, mode == Input::silence ? 0 : 12000);
@@ -143,12 +244,17 @@ extern "C" snd_pcm_sframes_t __wrap_snd_pcm_readi(snd_pcm_t*, void* data, snd_pc
 int main(int argc, char**) {
     if (argc > 1) {
         TestPulse();
+        TestPulseBoundary(true, 800);
+        TestPulseBoundary(false, 800);
+        TestPulseBoundary(false, 2400);
     } else {
         for (int i = 0; i < 10; ++i) {
             TestAlsa(Input::failed, true);
             TestAlsa(Input::failed, false);
             TestAlsa(Input::stalled, false);
         }
+        TestAlsaBoundary(true);
+        TestAlsaBoundary(false);
         TestLocalStall();
     }
     std::cout << "PASS\n";
