@@ -1,6 +1,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -17,8 +18,12 @@ enum class LedState {
 };
 
 void Show(LedState state);
-// True from Listening until the voice turn ends; the music lights hold back.
+// Use the ring for a timer until the latest voice phase can be shown again.
+void ShowTimerRinging(bool ringing);
+// True while a voice phase or timer uses the ring; the music lights hold back.
 bool VoiceLightActive();
+// Advances when an active voice light ends, even between music light ticks.
+std::uint32_t VoiceLightReleaseCount();
 void ShowAnimations(bool to_idle, const std::vector<std::string>& paths);
 
 // Brief volume feedback, coalesced/throttled on the background worker.

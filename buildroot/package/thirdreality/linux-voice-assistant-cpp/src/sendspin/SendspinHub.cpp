@@ -363,9 +363,7 @@ class LedColorController {
         std::lock_guard<std::mutex> lock(mu_);
         playing_ = false;
         sysfs_mode_ = false;
-        if (lva::tr::VoiceLightActive()) return;
-        SendLedIdle();
-        WriteRgb(0, 0, 0);
+        StopMusicLights();
     }
 
     void Resume() {
@@ -400,8 +398,7 @@ class LedColorController {
         }
         LVA_LOGI(kTag, "music LED %s", led_disabled_ ? "disabled" : "enabled");
         if (led_disabled_) {
-            SendLedIdle();
-            WriteRgb(0, 0, 0);
+            StopMusicLights();
         } else if (playing_) {
             sysfs_mode_ = false;
             StartBreathing();
@@ -427,12 +424,18 @@ class LedColorController {
         if (!playing_ || led_disabled_ || lva::tr::VoiceLightActive()) return;
 
         const std::int64_t now = NowUs();
-        if (suppress_until_ > 0 && now >= suppress_until_) {
+        if (now < suppress_until_) return;
+        if (last_voice_light_release_ != lva::tr::VoiceLightReleaseCount()) {
+            suppress_until_ = 0;
+            sysfs_mode_ = false;
+            StartBreathing();
+            return;
+        }
+        if (suppress_until_ > 0) {
             suppress_until_ = 0;
             SendLedIdle();
             sysfs_mode_ = true;
         }
-        if (now < suppress_until_) return;
 
         if (pulse && now - last_pulse_time_ >= 250000) {
             last_pulse_time_ = now;
@@ -475,6 +478,7 @@ class LedColorController {
 
     void StartBreathing() {
         if (lva::tr::VoiceLightActive()) return;
+        const auto voice_light_release = lva::tr::VoiceLightReleaseCount();
         static constexpr const char* kPath = "/tmp/sendspin_breath.animation";
         FILE* f = std::fopen(kPath, "w");
         if (f == nullptr) return;
@@ -499,8 +503,10 @@ class LedColorController {
         std::fprintf(f, "loop\n");
         WriteFrame(f, Scaled(pr, 0.25f, 255.0f), Scaled(pg, 0.25f, 255.0f),
                    Scaled(pb, 0.25f, 255.0f));
-        std::fclose(f);
+        const bool write_ok = std::ferror(f) == 0;
+        if (std::fclose(f) != 0 || !write_ok) return;
         SendLedAnimation(kPath, kPath);
+        last_voice_light_release_ = voice_light_release;
     }
 
     void GeneratePulse() {
@@ -561,6 +567,12 @@ class LedColorController {
 
     static void SendLedIdle() { lva::tr::ShowAnimations(true, {}); }
 
+    static void StopMusicLights() {
+        if (lva::tr::VoiceLightActive()) return;
+        SendLedIdle();
+        WriteRgb(0, 0, 0);
+    }
+
     std::mutex mu_;
     std::uint8_t base_r_ = 0, base_g_ = 0, base_b_ = 0;
     std::int64_t suppress_until_ = 0;
@@ -570,6 +582,7 @@ class LedColorController {
     bool playing_ = false;
     bool sysfs_mode_ = false;
     bool led_disabled_ = true;
+    std::uint32_t last_voice_light_release_ = 0;
     std::atomic<bool> pulse_pending_{false};
     std::atomic<bool> loudness_pending_{false};
     std::atomic<std::uint16_t> pending_loudness_{0};

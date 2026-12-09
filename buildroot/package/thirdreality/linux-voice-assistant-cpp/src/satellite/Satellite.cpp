@@ -782,7 +782,7 @@ void Satellite::StartTimerRing(const std::string& timer_id) {
         }
     }
     Duck();
-    lva::tr::Show(lva::tr::LedState::Speaking);
+    lva::tr::ShowTimerRinging(true);
 }
 
 void Satellite::StopTimerRing() {
@@ -793,7 +793,7 @@ void Satellite::StopTimerRing() {
         announce_player_->Stop();
     }
     Unduck();
-    lva::tr::Show(lva::tr::LedState::Idle);
+    lva::tr::ShowTimerRinging(false);
 }
 
 void Satellite::OnTimerSoundEof(bool success) {
@@ -940,24 +940,22 @@ void Satellite::OnVoiceEvent(
             break;
 
         case kEvtSttVadEnd:
-            if (pipeline_active_ && is_streaming_audio_ &&
-                !speech_active_ && !LocalVoiceEnabled()) {
-                // Start a fresh transcription wait once. Duplicate VAD_END
-                // events must not postpone a stuck recognizer indefinitely.
-                ha_wait_deadline_ = std::chrono::steady_clock::now() +
-                                    kHaTranscriptionTimeout;
-                ArmHaWatchdog(kHaEventTimeout);
-            }
+            if (!pipeline_active_ || !is_streaming_audio_ ||
+                speech_active_ || LocalVoiceEnabled()) break;
+            // Start a fresh transcription wait once. Duplicate VAD_END
+            // events must not postpone a stuck recognizer indefinitely.
+            ha_wait_deadline_ = std::chrono::steady_clock::now() +
+                                kHaTranscriptionTimeout;
+            ArmHaWatchdog(kHaEventTimeout);
             LVA_LOGD(kTag, "STT_VAD_END — stop streaming; waiting for transcription");
             StopAudioStreaming();
             lva::tr::Show(lva::tr::LedState::Thinking);
             break;
 
         case kEvtSttEnd:
+            if (!pipeline_active_ || speech_active_ || LocalVoiceEnabled()) break;
             ha_wait_deadline_ = {};
-            if (pipeline_active_ && !speech_active_ && !LocalVoiceEnabled()) {
-                ArmHaWatchdog(kHaEventTimeout);
-            }
+            ArmHaWatchdog(kHaEventTimeout);
             LVA_LOGD(kTag, "STT_(VAD_)END — stop streaming");
             StopAudioStreaming();
             lva::tr::Show(lva::tr::LedState::Thinking);
