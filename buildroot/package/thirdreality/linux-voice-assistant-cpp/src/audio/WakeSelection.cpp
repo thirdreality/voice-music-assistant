@@ -24,7 +24,8 @@ std::filesystem::path FindWakeConfig(const std::filesystem::path& preferred,
                              preferred.parent_path() / "openwakeword"}) {
         auto path = dir / (id + ".json");
         if (!std::filesystem::is_regular_file(path)) continue;
-        if (type.empty() || (ReadWakeWordType(dir, id) == "open" ? "open" : "micro") == type)
+        const auto declared = ReadWakeWordType(dir, id);
+        if (declared && (type.empty() || (*declared == "open" ? "open" : "micro") == type))
             return path;
     }
     return {};
@@ -36,7 +37,9 @@ bool LoadWakeSlot(WakeSelection& selection, const std::filesystem::path& path, b
     if (std::find(selection.ids.begin(), selection.ids.end(), id) != selection.ids.end()) return true;
     if (selection.ids.size() >= 2) return false;
     const auto dir = path.parent_path();
-    const bool open = ReadWakeWordType(dir, id) == "open";
+    const auto declared = ReadWakeWordType(dir, id);
+    if (!declared) return false;
+    const bool open = *declared == "open";
     if (open) {
         if (!selection.features) {
             auto features = std::make_unique<OpenWakeWordFeatures>();
@@ -76,9 +79,18 @@ void SetWakeCutoff(const std::string& id, float value, WakeWordEngine& primary, 
     if (shadow) {
         for (const auto& m : shadow->SnapshotModels()) {
             if (m->config().id != id) continue;
-            // Keep the existing playback operating point at the manifest default.
-            m->SetProbabilityCutoff(std::clamp(0.40f + value - m->config().probability_cutoff,
-                                               0.0f, 1.0f));
+            // Preserve the calibrated playback cutoff at the manifest setting,
+            // with a distinct cutoff for every intermediate slider position.
+            constexpr float playback_default = 0.40f;
+            const float base = std::clamp(m->config().probability_cutoff, 0.0f, 1.0f);
+            const float setting = std::clamp(value, 0.0f, 1.0f);
+            float cutoff = playback_default;
+            if (setting < base) {
+                cutoff = playback_default * setting / base;
+            } else if (setting > base) {
+                cutoff += (1.0f - playback_default) * (setting - base) / (1.0f - base);
+            }
+            m->SetProbabilityCutoff(cutoff);
         }
     }
 }

@@ -2,9 +2,10 @@
 
 #pragma once
 
+#include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
-#include <filesystem>
 
 namespace lva::audio {
 
@@ -19,7 +20,7 @@ struct WakeWordInfo {
 std::vector<WakeWordInfo> ScanAvailableWakeWords(
     const std::filesystem::path& dir);
 
-std::string ReadWakeWordType(const std::filesystem::path& dir,
-                             const std::string& id);
+std::optional<std::string> ReadWakeWordType(const std::filesystem::path& dir,
+                                            const std::string& id);
 
 }  // namespace lva::audio

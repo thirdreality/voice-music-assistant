@@ -4,6 +4,20 @@
 #include <nlohmann/json.hpp>
 
 namespace lva::audio {
+namespace {
+// Older microWakeWord manifests omit the engine type and display phrase.
+bool ReadManifest(const std::filesystem::path& file, nlohmann::json& manifest) {
+    std::ifstream input(file);
+    if (!input) return false;
+    manifest = nlohmann::json::parse(input, nullptr, false);
+    if (!manifest.is_object()) return false;
+    for (const char* key : {"type", "wake_word"}) {
+        const auto it = manifest.find(key);
+        if (it != manifest.end() && !it->is_string()) return false;
+    }
+    return true;
+}
+}  // namespace
 
 std::vector<WakeWordInfo> ScanAvailableWakeWords(
     const std::filesystem::path& dir) {
@@ -13,10 +27,8 @@ std::vector<WakeWordInfo> ScanAvailableWakeWords(
 
     for (const auto& entry : fs::directory_iterator(dir)) {
         if (entry.path().extension() != ".json") continue;
-        std::ifstream f(entry.path());
-        if (!f) continue;
         nlohmann::json j;
-        try { f >> j; } catch (...) { continue; }
+        if (!ReadManifest(entry.path(), j)) continue;
 
         WakeWordInfo info;
         info.id = entry.path().stem().string();
@@ -35,14 +47,10 @@ std::vector<WakeWordInfo> ScanAvailableWakeWords(
     return result;
 }
 
-std::string ReadWakeWordType(const std::filesystem::path& dir,
-                             const std::string& id) {
-    namespace fs = std::filesystem;
-    const fs::path p = dir / (id + ".json");
-    std::ifstream f(p);
-    if (!f) return "";
+std::optional<std::string> ReadWakeWordType(const std::filesystem::path& dir,
+                                            const std::string& id) {
     nlohmann::json j;
-    try { f >> j; } catch (...) { return ""; }
+    if (!ReadManifest(dir / (id + ".json"), j)) return std::nullopt;
     return j.value("type", "");
 }
 
