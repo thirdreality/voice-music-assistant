@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "audio/ExternalWakeWord.h"
+#include "audio/WakeSelection.h"
 
 namespace lva::audio    { class WakeWordEngine; class PcmRingBuffer; class IAudioPlayer; class ITextToSpeech; class MicroWakeWord; class OpenWakeWord; }
 namespace lva::state    { class ServerState; }
@@ -64,6 +65,7 @@ class Satellite {
     bool WakeConfigurationBusy() const { return wake_configuration_.valid(); }
 
     void OnDisconnected();
+    void SetShadowWakeEngine(lva::audio::WakeWordEngine* shadow) { shadow_engine_ = shadow; }
 
     void CancelMicrophoneInput();
     void OnMicMuted() { CancelMicrophoneInput(); }
@@ -223,9 +225,9 @@ class Satellite {
     std::optional<PendingTts> pending_tts_;
     std::string tts_playback_path_;
 
+    lva::audio::WakeWordEngine* shadow_engine_ = nullptr;
     struct WakeConfigurationResult {
-        std::vector<std::shared_ptr<lva::audio::MicroWakeWord>> micro;
-        std::vector<std::shared_ptr<lva::audio::OpenWakeWord>> open;
+        lva::audio::WakeSelection selection;
         int failures = 0;
     };
     std::future<WakeConfigurationResult> wake_configuration_;

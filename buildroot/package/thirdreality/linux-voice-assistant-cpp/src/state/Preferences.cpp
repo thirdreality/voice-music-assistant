@@ -162,6 +162,10 @@ void PopulateFromJson(Preferences& out,
             storage_path.parent_path() / kSoundFileName);
     }
 
+    if (auto it = obj.find("active_wake_types"); it != obj.end() && it->is_array() &&
+        std::all_of(it->begin(), it->end(), [](const auto& v) { return v == "micro" || v == "open"; })) {
+        out.active_wake_types = it->get<std::vector<std::string>>();
+    }
     if (auto it = obj.find("active_wake_words"); it != obj.end() && it->is_array()) {
         for (const auto& item : *it) {
             if (item.is_null()) {
@@ -232,6 +236,8 @@ void ApplyToJson(const Preferences& prefs, nlohmann::json& obj) {
             else                  arr.push_back(nullptr);
         }
         obj["active_wake_words"] = std::move(arr);
+        if (prefs.active_wake_types) obj["active_wake_types"] = *prefs.active_wake_types;
+        else obj.erase("active_wake_types");
     }
 
     obj["thinking_sound"] = prefs.thinking_sound ? 1 : 0;
@@ -365,7 +371,7 @@ bool Preferences::SaveFields(const std::filesystem::path& storage_path,
 }
 
 std::set<std::string> Preferences::AllFields() {
-    return {"active_wake_words", "volume", "thinking_sound", "mic_mute", "mic_noise_suppression",
+    return {"active_wake_types", "active_wake_words", "volume", "thinking_sound", "mic_mute", "mic_noise_suppression",
             "wake_word_1_sensitivity", "wake_word_2_sensitivity", "stop_word_sensitivity",
             "continue_conversation_delay", "voice_backend", "tts_rate", "sendspin_enabled"};
 }
@@ -375,6 +381,7 @@ std::set<std::string> Preferences::ChangedFields(const Preferences& previous) co
     const auto changed = [&keys](const char* key, const auto& value, const auto& old) {
         if (value != old) keys.emplace(key);
     };
+    changed("active_wake_types", active_wake_types, previous.active_wake_types);
     changed("active_wake_words", active_wake_words, previous.active_wake_words);
     changed("volume", volume, previous.volume);
     changed("thinking_sound", thinking_sound, previous.thinking_sound);

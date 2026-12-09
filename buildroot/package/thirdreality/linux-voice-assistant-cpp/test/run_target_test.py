@@ -18,6 +18,7 @@ def main():
     output = package.parents[3] / "output/3reality_trspk"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("test", type=Path)
+    parser.add_argument("test_args", nargs="*", help="arguments passed to the simulated binary")
     parser.add_argument("--build", type=Path,
                         default=output / "build/linux-voice-assistant-cpp-1.0.0")
     args = parser.parse_args()
@@ -76,7 +77,8 @@ def main():
         binary = tmp / "simulation"
         sysroot = build_target("linux-voice-assistant-cpp", binary, args.test)
         subprocess.run(["qemu-aarch64-static", "-L", str(sysroot), "-E",
-                        f"LD_LIBRARY_PATH={tmp}:{build}:{sysroot / 'usr/lib'}", str(binary)], check=True)
+                        f"LD_LIBRARY_PATH={tmp}:{build}:{sysroot / 'usr/lib'}:{output / 'target/usr/lib'}",
+                        str(binary), *args.test_args], check=True)
 
 
 if __name__ == "__main__":

@@ -1525,27 +1525,21 @@ void Satellite::PollWakeConfiguration() {
                     WakeConfigurationResult result;
                     for (const auto& id : ids) {
                         if (wake_configuration_cancel_) break;
-                        // IDs are filenames, never paths received from HA.
-                        if (id.empty() || id == "." || id == ".." ||
-                            id.find('/') != std::string::npos || id.find('\\') != std::string::npos) {
-                            ++result.failures; continue;
-                        }
-                        auto path = dir / (id + ".json");
-                        if (!std::filesystem::exists(path)) {
+                        if (!lva::audio::ValidWakeId(id)) { ++result.failures; break; }
+                        auto& selection = result.selection;
+                        if (std::find(selection.ids.begin(), selection.ids.end(), id) != selection.ids.end())
+                            continue;
+                        if (selection.ids.size() == 2) { ++result.failures; break; }
+                        auto path = lva::audio::FindWakeConfig(dir, id);
+                        if (path.empty()) {
                             const auto it = external.find(id);
-                            path = it == external.end() ? std::filesystem::path{} :
-                                lva::audio::DownloadExternalWakeWord(it->second, dir,
+                            if (it != external.end())
+                                path = lva::audio::DownloadExternalWakeWord(it->second, dir,
                                     state_.network_policy, &wake_configuration_cancel_);
                         }
-                        if (path.empty()) { ++result.failures; continue; }
-                        if (lva::audio::ReadWakeWordType(dir, id) == "open") {
-                            auto model = lva::audio::OpenWakeWord::FromConfig(path);
-                            if (model && model->Ok()) result.open.push_back(std::move(model));
-                            else ++result.failures;
-                        } else {
-                            auto model = lva::audio::MicroWakeWord::FromConfig(path);
-                            if (model && model->Ok()) result.micro.push_back(std::move(model));
-                            else ++result.failures;
+                        if (path.empty() || !lva::audio::LoadWakeSlot(selection, path, shadow_engine_ != nullptr)) {
+                            ++result.failures;
+                            break;
                         }
                     }
                     return result;
@@ -1560,44 +1554,22 @@ void Satellite::PollWakeConfiguration() {
 }
 
 void Satellite::ApplyWakeConfiguration(WakeConfigurationResult result) {
-    auto& new_micro = result.micro;
-    auto& new_open = result.open;
     const int load_failures = result.failures;
-    if (!new_micro.empty() || !new_open.empty()) {
-        std::size_t slot = 0;
-        auto apply_sensitivity = [this, &slot](const auto& model) {
-            auto& sensitivity = slot++ == 0 ? state_.preferences.wake_word_1_sensitivity
-                                            : state_.preferences.wake_word_2_sensitivity;
-            if (sensitivity) {
-                model->SetProbabilityCutoff(static_cast<float>(*sensitivity));
-            } else {
-                sensitivity = model->config().probability_cutoff;
-            }
-        };
-        for (const auto& m : new_micro) {
-            if (slot >= 2) break;
-            if (m->config().id == "stop") continue;
-            apply_sensitivity(m);
+    if (!load_failures) {
+        // Join in-flight detector callbacks before retiring the old selection.
+        engine_.Stop();
+        if (shadow_engine_) shadow_engine_->Stop();
+        {
+            std::lock_guard<std::mutex> lock(pending_wake_mutex_);
+            pending_wake_.reset();
         }
-        for (const auto& m : new_open) {
-            if (slot >= 2) break;
-            apply_sensitivity(m);
+        lva::audio::InstallWakeSelection(std::move(result.selection), engine_, shadow_engine_, state_.preferences);
+        engine_.DiscardCaptureHistory();
+        engine_.Start();
+        if (shadow_engine_) {
+            shadow_engine_->DiscardCaptureHistory();
+            shadow_engine_->Start();
         }
-
-        // Persist loaded ids in slot order (micro, then open), before
-        // the std::move below empties the vectors.
-        std::vector<std::optional<std::string>> selected;
-        selected.reserve(new_micro.size() + new_open.size());
-        for (const auto& m : new_micro) {
-            selected.emplace_back(m->config().id);
-        }
-        for (const auto& m : new_open) {
-            selected.emplace_back(m->config().id);
-        }
-        state_.preferences.active_wake_words = std::move(selected);
-
-        engine_.SetActiveModels(std::move(new_micro));
-        engine_.SetActiveOpenModels(std::move(new_open));
         state_.SavePreferences();
         if (state_.broadcast) {
             const auto sink = [&](std::uint32_t id,
@@ -1638,8 +1610,16 @@ bool Satellite::HandleMessage(std::uint32_t msg_type_id,
             ::VoiceAssistantConfigurationResponse resp;
             resp.set_max_active_wake_words(2);
 
-            for (const auto& info :
-                 lva::audio::ScanAvailableWakeWords(state_.wakeword_dir)) {
+            auto available = lva::audio::ScanAvailableWakeWords(state_.wakeword_dir);
+            const auto preferred = state_.wakeword_dir.filename();
+            const auto other_dir = state_.wakeword_dir.parent_path() /
+                (preferred == "openwakeword" ? "microwakeword" : "openwakeword");
+            for (auto& info : lva::audio::ScanAvailableWakeWords(other_dir)) {
+                if (std::none_of(available.begin(), available.end(),
+                                 [&](const auto& known) { return known.id == info.id; }))
+                    available.push_back(std::move(info));
+            }
+            for (const auto& info : available) {
                 auto* ww = resp.add_available_wake_words();
                 ww->set_id(info.id);
                 ww->set_wake_word(info.wake_word);
@@ -1679,17 +1659,13 @@ bool Satellite::HandleMessage(std::uint32_t msg_type_id,
                 external_wake_words_.emplace(eww.id(), std::move(info));
             }
 
-            // Snapshot under the engine lock; SetActive* may run concurrently.
-            {
-                const auto micro = engine_.SnapshotModels();
-                for (const auto& m : micro) {
-                    if (m->config().id != "stop")
-                        resp.add_active_wake_words(m->config().id);
-                }
-                const auto open = engine_.SnapshotOpenModels();
-                for (const auto& m : open) {
-                    resp.add_active_wake_words(m->config().id);
-                }
+            const auto micro = engine_.SnapshotModels();
+            const auto open = engine_.SnapshotOpenModels();
+            for (const auto& id : state_.preferences.active_wake_words) {
+                const auto loaded = [&](const auto& model) { return model->config().id == id; };
+                if (id && (std::any_of(micro.begin(), micro.end(), loaded) ||
+                           std::any_of(open.begin(), open.end(), loaded)))
+                    resp.add_active_wake_words(*id);
             }
 
             if (state_.broadcast) {

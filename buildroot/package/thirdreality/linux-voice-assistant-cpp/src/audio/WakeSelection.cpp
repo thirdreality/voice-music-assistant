@@ -1,0 +1,108 @@
+#include "audio/WakeSelection.h"
+
+#include <algorithm>
+#include <exception>
+#include "util/Log.h"
+
+#include "audio/MicroWakeWord.h"
+#include "audio/OpenWakeWord.h"
+#include "audio/WakeWordEngine.h"
+#include "audio/WakeWordScanner.h"
+#include "state/Preferences.h"
+
+namespace lva::audio {
+
+bool ValidWakeId(const std::string& id) {
+    return !id.empty() && id != "stop" && id != "." && id != ".." &&
+           id.find_first_of("/\\") == std::string::npos && id.find(char(0)) == std::string::npos;
+}
+
+std::filesystem::path FindWakeConfig(const std::filesystem::path& preferred,
+                                     const std::string& id, const std::string& type) {
+    if (!ValidWakeId(id)) return {};
+    for (const auto& dir : {preferred, preferred.parent_path() / "microwakeword",
+                             preferred.parent_path() / "openwakeword"}) {
+        auto path = dir / (id + ".json");
+        if (!std::filesystem::is_regular_file(path)) continue;
+        if (type.empty() || (ReadWakeWordType(dir, id) == "open" ? "open" : "micro") == type)
+            return path;
+    }
+    return {};
+}
+
+bool LoadWakeSlot(WakeSelection& selection, const std::filesystem::path& path, bool use_shadow) try {
+    const auto id = path.stem().string();
+    if (!ValidWakeId(id)) return false;
+    if (std::find(selection.ids.begin(), selection.ids.end(), id) != selection.ids.end()) return true;
+    if (selection.ids.size() >= 2) return false;
+    const auto dir = path.parent_path();
+    const bool open = ReadWakeWordType(dir, id) == "open";
+    if (open) {
+        if (!selection.features) {
+            auto features = std::make_unique<OpenWakeWordFeatures>();
+            auto feature_dir = std::filesystem::exists(dir / "embedding_model.tflite")
+                ? dir : dir.parent_path() / "openwakeword";
+            if (!features->Load(feature_dir)) return false;
+            selection.features = std::move(features);
+        }
+        auto model = OpenWakeWord::FromConfig(path);
+        if (!model || !model->Ok()) return false;
+        selection.open.push_back(std::move(model));
+    } else {
+        auto model = MicroWakeWord::FromConfig(path);
+        if (!model || !model->Ok()) return false;
+        model->SetSourceTag("post_apm");
+        if (use_shadow) {
+            auto shadow = MicroWakeWord::FromConfig(path);
+            if (!shadow || !shadow->Ok()) return false;
+            shadow->SetSourceTag("linear_aec");
+            selection.shadow.push_back(std::move(shadow));
+        }
+        selection.micro.push_back(std::move(model));
+    }
+    selection.ids.push_back(id);
+    selection.types.emplace_back(open ? "open" : "micro");
+    return true;
+} catch (const std::exception& error) {
+    LVA_LOGW("wake", "cannot load %s: %s", path.c_str(), error.what());
+    return false;
+}
+
+void SetWakeCutoff(const std::string& id, float value, WakeWordEngine& primary, WakeWordEngine* shadow) {
+    for (const auto& m : primary.SnapshotModels())
+        if (m->config().id == id) m->SetProbabilityCutoff(value);
+    for (const auto& m : primary.SnapshotOpenModels())
+        if (m->config().id == id) m->SetProbabilityCutoff(value);
+    if (shadow) {
+        for (const auto& m : shadow->SnapshotModels()) {
+            if (m->config().id != id) continue;
+            // Keep the existing playback operating point at the manifest default.
+            m->SetProbabilityCutoff(std::clamp(0.40f + value - m->config().probability_cutoff,
+                                               0.0f, 1.0f));
+        }
+    }
+}
+
+// Both detector workers are stopped by the caller across replacement.
+void InstallWakeSelection(WakeSelection selection, WakeWordEngine& primary, WakeWordEngine* shadow,
+                          state::Preferences& prefs) {
+    primary.SetActiveModels(std::move(selection.micro));
+    primary.SetActiveOpenModels(std::move(selection.open));
+    primary.SetOpenFeatures(std::move(selection.features));
+    if (shadow) shadow->SetActiveModels(std::move(selection.shadow));
+    prefs.active_wake_words.assign(selection.ids.begin(), selection.ids.end());
+    prefs.active_wake_types = std::move(selection.types);
+    for (std::size_t i = 0; i < selection.ids.size(); ++i) {
+        auto& cutoff = i == 0 ? prefs.wake_word_1_sensitivity : prefs.wake_word_2_sensitivity;
+        const auto& id = selection.ids[i];
+        if (!cutoff) {
+            for (const auto& m : primary.SnapshotModels())
+                if (m->config().id == id) cutoff = m->config().probability_cutoff;
+            for (const auto& m : primary.SnapshotOpenModels())
+                if (m->config().id == id) cutoff = m->config().probability_cutoff;
+        }
+        SetWakeCutoff(id, static_cast<float>(*cutoff), primary, shadow);
+    }
+}
+
+}  // namespace lva::audio

@@ -19,6 +19,9 @@ class Preferences {
 
     std::vector<std::optional<std::string>> active_wake_words;
 
+    // Present (even when empty) after an explicit selection or legacy migration.
+    std::optional<std::vector<std::string>> active_wake_types;
+
     std::optional<double> volume;
 
     // 0 = disabled, 1 = enabled. Anything outside is treated as 0.

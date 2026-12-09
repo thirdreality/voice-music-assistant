@@ -4,6 +4,7 @@
 #include "audio/MicroWakeWord.h"
 #include "audio/OpenWakeWord.h"
 #include "audio/WakeWordEngine.h"
+#include "audio/WakeSelection.h"
 #include "audio/WebRtcProcessor.h"
 #include "entities/MediaPlayerEntity.h"
 #include "entities/MuteSwitchEntity.h"
@@ -51,43 +52,15 @@ void Application::BindPreferenceEffects() {
             },
         .wake_sensitivity_changed =
             [this](int n, double value) {
-                if (wakeword_engine) {
-                    const auto micro_models = wakeword_engine->SnapshotModels();
-                    const std::size_t target_idx = static_cast<std::size_t>(n - 1);
-                    std::size_t wake_idx = 0;
-                    bool applied = false;
-                    for (const auto& m : micro_models) {
-                        if (m->config().id == "stop") continue;
-                        if (wake_idx == target_idx) {
-                            m->SetProbabilityCutoff(static_cast<float>(value));
-                            applied = true;
-                            break;
-                        }
-                        ++wake_idx;
-                    }
-                    if (!applied) {
-                        const auto open_models = wakeword_engine->SnapshotOpenModels();
-                        for (const auto& m : open_models) {
-                            if (wake_idx == target_idx) {
-                                m->SetProbabilityCutoff(static_cast<float>(value));
-                                break;
-                            }
-                            ++wake_idx;
-                        }
-                    }
-                }
+                const auto slot = static_cast<std::size_t>(n - 1);
+                const auto& ids = state.preferences.active_wake_words;
+                if (wakeword_engine && slot < ids.size() && ids[slot])
+                    lva::audio::SetWakeCutoff(*ids[slot], value, *wakeword_engine, linear_wakeword_engine.get());
             },
         .stop_sensitivity_changed =
             [this](double value) {
-                if (wakeword_engine) {
-                    const auto micro_models = wakeword_engine->SnapshotModels();
-                    for (const auto& m : micro_models) {
-                        if (m->config().id == "stop") {
-                            m->SetProbabilityCutoff(static_cast<float>(value));
-                            break;
-                        }
-                    }
-                }
+                if (wakeword_engine)
+                    lva::audio::SetWakeCutoff("stop", value, *wakeword_engine, linear_wakeword_engine.get());
             },
         .mic_noise_changed =
             [this](int noise) {

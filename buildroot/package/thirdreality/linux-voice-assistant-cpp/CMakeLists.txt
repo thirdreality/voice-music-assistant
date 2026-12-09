@@ -213,6 +213,7 @@ add_executable(linux-voice-assistant-cpp
     src/audio/OpenWakeWordFeatures.cpp
     src/audio/TfliteRuntime.cpp
     src/audio/WakeWordEngine.cpp
+    src/audio/WakeSelection.cpp
     src/audio/WakeWordScanner.cpp
     src/audio/WebRtcProcessor.cpp
     src/audio/WavFile.cpp

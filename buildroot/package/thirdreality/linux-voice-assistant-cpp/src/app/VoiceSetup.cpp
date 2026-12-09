@@ -71,38 +71,8 @@ void Application::StartVoice() {
     }
     LVA_LOGI(kTag, "voice backend=%s", use_local_voice ? "local" : "ha");
 
-    // Independent shadow engine; deliberately not in wakeword_engine,
-    // HA only manages the primary one.
-    linear_wakeword_engine = std::make_unique<lva::audio::WakeWordEngine>(*linear_wake_ring);
+    satellite->SetShadowWakeEngine(webrtc_processor ? linear_wakeword_engine.get() : nullptr);
 
-    if (webrtc_processor && !use_openwakeword) {
-        for (const auto& primary_model : wakeword_engine->SnapshotModels()) {
-            if (!primary_model) continue;
-
-            const auto json_path = wakeword_dir / (primary_model->config().id + ".json");
-
-            auto shadow_model = lva::audio::MicroWakeWord::FromConfig(json_path);
-
-            if (shadow_model && shadow_model->Ok()) {
-                // Linear-AEC output only exists during playback, where real
-                // wakes score far below the primary cutoff.
-                constexpr float kShadowProbabilityCutoff = 0.40f;
-                shadow_model->SetProbabilityCutoff(kShadowProbabilityCutoff);
-                shadow_model->SetSourceTag("linear_aec");
-
-                LVA_LOGI(kTag,
-                         "shadow model loaded: id=%s cutoff=%.3f "
-                         "(primary cutoff=%.3f)",
-                         primary_model->config().id.c_str(), shadow_model->ProbabilityCutoff(),
-                         primary_model->ProbabilityCutoff());
-
-                linear_wakeword_engine->AddModel(std::move(shadow_model));
-            } else {
-                LVA_LOGW(kTag, "shadow model failed to load: %s",
-                         primary_model->config().id.c_str());
-            }
-        }
-    }
 
     state.on_client_disconnected = [this] { satellite->OnDisconnected(); };
 
