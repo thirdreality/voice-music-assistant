@@ -1,4 +1,5 @@
 #include "app/CliOptions.h"
+#include "app/Defaults.h"
 
 #include <getopt.h>
 
@@ -42,7 +43,7 @@ void PrintUsage(const char* argv0) {
         "                           Seconds to wait after TTS finishes before\n"
         "                           opening the mic for a continued\n"
         "                           conversation (default: 0.5)\n"
-        "  --voice-backend <b>      ha|local. ha = stream audio to the HA\n"
+        "  --voice-backend <b>      ha|local|local_ha_questions. ha streams to HA\n"
         "                           Assist pipeline (STT/TTS in HA); local =\n"
         "                           on-device STT + TTS, HA only resolves\n"
         "                           the intent. Default for the HA \"Voice\n"
@@ -189,7 +190,7 @@ bool ParseCli(int argc, char** argv, CliOptions& out) {
             }
             case 'V':
                 out.voice_backend = optarg;
-                if (out.voice_backend != "local" && out.voice_backend != "ha") {
+                if (!IsLocalBackend(out.voice_backend) && out.voice_backend != "ha") {
                     std::fprintf(stderr, "Invalid --voice-backend: %s\n", optarg);
                     return false;
                 }

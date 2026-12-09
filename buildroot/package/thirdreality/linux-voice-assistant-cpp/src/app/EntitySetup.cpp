@@ -40,14 +40,11 @@ std::string Application::DownloadNotice() const {
     const std::string name = state.name;
     if (!stt_model_downloader) {
         return name +
-               ": the speech model is missing; using Home "
-               "Assistant for voice.";
+               ": the local speech model is missing; check the configured model path.";
     }
     const auto st = stt_model_downloader->GetStatus();
     return name + ": the speech model is still downloading (" + std::to_string(st.percent) +
-           "%). The speaker keeps using "
-           "Home Assistant for voice and switches to local speech "
-           "automatically when the download finishes.";
+           "%). Local wake input becomes available when the download finishes.";
 }
 
 void Application::RegisterEntities() {
@@ -177,9 +174,9 @@ void Application::RegisterEntities() {
 
     // Set when HA picks another voice backend; main loop restarts LVA.
     const auto backend_label = [this]() -> std::string {
-        return state.preferences.voice_backend.value_or(cli.voice_backend) == "local"
-                   ? kVoiceBackendLocal
-                   : kVoiceBackendHa;
+        const auto backend = state.preferences.voice_backend.value_or(cli.voice_backend);
+        if (backend == kLocalQuestionsBackend) return kVoiceBackendLocalQuestions;
+        return backend == "local" ? kVoiceBackendLocal : kVoiceBackendHa;
     };
     auto backend_select = std::make_unique<lva::entities::SelectEntity>(
         next_key++,
@@ -187,7 +184,7 @@ void Application::RegisterEntities() {
             .object_id = "speech_processing",
             .display_name = "Speech Processing",
             .icon = "mdi:account-voice",
-            .options = {kVoiceBackendHa, kVoiceBackendLocal},
+            .options = {kVoiceBackendHa, kVoiceBackendLocal, kVoiceBackendLocalQuestions},
             .getter = backend_label,
             .setter =
                 [this](const std::string& label) {
@@ -196,16 +193,18 @@ void Application::RegisterEntities() {
                         backend = "ha";
                     else if (label == kVoiceBackendLocal)
                         backend = "local";
+                    else if (label == kVoiceBackendLocalQuestions)
+                        backend = kLocalQuestionsBackend;
                     else {
                         LVA_LOGW(kTag, "speech_processing: unknown label '%s'", label.c_str());
                         return;
                     }
+                    const bool policy_changed = state.AllowsHaQuestionAudio() != (backend != "local");
                     state.PersistVoiceBackend(backend);
-                    const bool want_local = (backend == "local");
+                    reported_stt_unavailable = false;
+                    const bool want_local = IsLocalBackend(backend);
                     if (want_local && !SttModelReady()) {
-                        // Keep the HA backend until the model is in place. A
-                        // failed download is retried; if it fails again the
-                        // main loop sets the select back to Home Assistant.
+                        // Keep the selected routing policy while the model is installed.
                         if (stt_model_downloader)
                             stt_model_downloader->Start(lva::tr::RequestSource::Explicit);
                         state.NotifyHa(kVoiceNotifyId, kVoiceNotifyTitle, DownloadNotice());
@@ -213,7 +212,7 @@ void Application::RegisterEntities() {
                     }
                     // Picking the running backend again cancels a pending
                     // switch, e.g. back to HA right after the model finished.
-                    restart_for_backend = (want_local != use_local_voice);
+                    restart_for_backend = (want_local != use_local_voice) || policy_changed;
                     if (restart_for_backend) {
                         LVA_LOGI(kTag, "voice backend -> %s; restart pending", backend.c_str());
                     }

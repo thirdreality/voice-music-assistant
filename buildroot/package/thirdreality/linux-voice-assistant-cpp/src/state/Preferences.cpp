@@ -213,7 +213,7 @@ void PopulateFromJson(Preferences& out,
     if (auto it = obj.find("voice_backend");
         it != obj.end() && it->is_string()) {
         const auto v = it->get<std::string>();
-        if (v == "ha" || v == "local") out.voice_backend = v;
+        if (v == "ha" || v == "local" || v == "local_ha_questions") out.voice_backend = v;
     }
     if (auto it = obj.find("media_muted"); it != obj.end() && it->is_boolean()) {
         out.media_muted = it->get<bool>();

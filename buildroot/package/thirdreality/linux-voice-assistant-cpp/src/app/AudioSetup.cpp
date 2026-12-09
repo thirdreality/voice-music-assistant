@@ -25,6 +25,7 @@ void Application::PrepareSpeechModel() {
     // The backend is fixed for the life of the process; switching it from
     // HA restarts LVA. The STT tap must be registered before capture starts.
     const std::string wanted_backend = state.preferences.voice_backend.value_or(cli.voice_backend);
+    state.default_voice_backend = cli.voice_backend;
     const bool stt_model_is_default = (cli.stt_model == kSttModelPath);
     if (stt_model_is_default) {
         stt_model_downloader = std::make_unique<lva::tr::ModelDownloader>(
@@ -38,14 +39,13 @@ void Application::PrepareSpeechModel() {
     }
     // Restoring a preference is an automatic request. HA-only users never
     // prefetch a speech model; a new explicit selection can download once.
-    if (wanted_backend == "local" && stt_model_downloader) {
+    if (IsLocalBackend(wanted_backend) && stt_model_downloader) {
         stt_model_downloader->Start();
     }
-    use_local_voice = (wanted_backend == "local");
+    use_local_voice = (IsLocalBackend(wanted_backend));
     if (use_local_voice && !SttModelReady()) {
         LVA_LOGW(kTag,
-                 "local STT model %s not found; using ha voice "
-                 "backend%s",
+                 "local STT model %s not found; local wake input is unavailable%s",
                  cli.stt_model.c_str(), stt_model_downloader ? " until it is downloaded" : "");
         use_local_voice = false;
     }

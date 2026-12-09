@@ -81,6 +81,7 @@ class Application {
     bool use_openwakeword = false;
     bool use_local_voice = false;
     bool restart_for_backend = false;
+    bool reported_stt_unavailable = false;
     bool sendspin_active = false;
     bool tap_playback_pending = false;
     bool tap_ha_was_playing = false;

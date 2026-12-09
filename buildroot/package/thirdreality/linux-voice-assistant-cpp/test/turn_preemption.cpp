@@ -66,11 +66,16 @@ struct Speaker {
     Player foreground, music;
     satellite::Satellite voice{state, input, engine, &foreground, music, {}};
     int starts = 0, stops = 0, completions = 0;
+    size_t pcm_bytes = 0;
 
     Speaker() {
         state.continue_conversation_delay_ns = 0;
         state.has_voice_client = [] { return true; };
         state.broadcast = [this](std::uint32_t type, const google::protobuf::MessageLite& msg) {
+            if (type == proto::kIdVoiceAssistantAudio) {
+                const auto& audio = static_cast<const VoiceAssistantAudio&>(msg);
+                pcm_bytes += audio.data().size() + audio.data2().size();
+            }
             if (type == proto::kIdVoiceAssistantRequest) {
                 if (static_cast<const VoiceAssistantRequest&>(msg).start()) ++starts;
                 else ++stops;
@@ -175,6 +180,103 @@ void TestLateEvents(bool cancelled_before_start) {
     Check(s.voice.IsIdle() && s.completions == 2, "new run failed to complete once");
 }
 
+void TestQuestion(bool local, bool allowed, bool muted) {
+    Speaker s;
+    satellite::LocalStt stt(std::make_unique<Recognizer>(), s.wake_input, {});
+    if (local) {
+        stt.Start();
+        WaitUntil([&] { return stt.Ready(); }, "local recognizer failed");
+        satellite::LocalVoiceConfig cfg;
+        cfg.stt = &stt;
+        s.voice.EnableLocalVoice(cfg);
+    }
+    s.state.preferences.voice_backend = local ? (allowed ? "local_ha_questions" : "local") : "ha";
+    s.state.mic_muted = muted;
+    s.Announce("question", true);
+    Check(s.foreground.current == "question", "question prompt did not play");
+    s.foreground.Finish();
+    s.voice.OnLoopTick();
+    Check(s.starts == 1, "no Core answer run");
+    s.Event(VOICE_ASSISTANT_RUN_START);
+    std::int16_t sample = 1200;
+    s.input.Write(&sample, 1);
+    s.voice.OnLoopTick();
+    const bool supported = allowed && !muted;
+    Check((s.pcm_bytes > 0) == supported, "microphone routed to wrong processor");
+    Check(s.stops == !supported, "no no-answer abort or unexpected abort");
+    if (supported) {
+        s.Event(VOICE_ASSISTANT_STT_VAD_END);
+        s.Event(VOICE_ASSISTANT_STT_END);
+    }
+    s.Event(VOICE_ASSISTANT_RUN_END);
+    Check(s.voice.IsIdle(), "question did not finish");
+    if (local && !muted) {
+        s.Wake();
+        Check(s.starts == 1, "new local wake streamed to HA");
+    }
+    if (local) s.voice.StopLocalVoice();
+}
+
+void TestMissingModel(bool allow_question) {
+    Speaker s;
+    s.state.preferences.voice_backend = allow_question ? "local_ha_questions" : "local";
+    s.Wake();
+    std::int16_t sample = 1000;
+    s.input.Write(&sample, 1);
+    s.voice.OnLoopTick();
+    Check(s.starts == 0 && s.pcm_bytes == 0 && s.voice.IsIdle(),
+          "missing local model leaked ordinary wake to HA");
+    s.Announce("question", true);
+    s.foreground.Finish();
+    s.voice.OnLoopTick();
+    s.Event(VOICE_ASSISTANT_RUN_START);
+    s.input.Write(&sample, 1);
+    s.voice.OnLoopTick();
+    Check((s.pcm_bytes > 0) == allow_question, "missing model bypassed question policy");
+    s.Event(VOICE_ASSISTANT_RUN_END);
+    Check(s.voice.IsIdle(), "missing-model question stuck");
+}
+
+void MuteDuringHaAnswer(bool after_start) {
+    Speaker s;
+    s.Announce("question", true);
+    s.foreground.Finish();
+    s.voice.OnLoopTick();
+    if (after_start) s.Event(VOICE_ASSISTANT_RUN_START);
+    s.state.mic_muted = true;
+    s.voice.OnMicMuted();
+    if (!after_start) s.Event(VOICE_ASSISTANT_RUN_START);
+    s.Event(VOICE_ASSISTANT_RUN_END);
+    Check(s.starts == 1 && s.stops == 1 && s.pcm_bytes == 0 && s.voice.IsIdle(),
+          "muted answer never closed its HA run");
+}
+
+void RevokeOptInBeforeListening() {
+    Speaker s;
+    s.state.preferences.voice_backend = "local_ha_questions";
+    s.Announce("question", true);
+    s.foreground.Finish();
+    s.state.preferences.voice_backend = "local";
+    s.voice.OnLoopTick();
+    s.Event(VOICE_ASSISTANT_RUN_START);
+    s.Event(VOICE_ASSISTANT_RUN_END);
+    Check(s.starts == 1 && s.stops == 1 && s.pcm_bytes == 0 && s.voice.IsIdle(),
+          "revoked opt-in should finish the pending question without PCM");
+}
+
+void MuteDuringSettle() {
+    Speaker s;
+    s.state.continue_conversation_delay_ns = 2000000000;
+    s.Announce("question", true);
+    s.foreground.Finish();
+    Check(s.starts == 0, "early microphone request");
+    s.state.mic_muted = true;
+    s.voice.OnMicMuted();
+    s.Event(VOICE_ASSISTANT_RUN_START);
+    s.Event(VOICE_ASSISTANT_RUN_END);
+    Check(s.starts == 1 && s.stops == 1 && s.pcm_bytes == 0, "muted wait left a question pending");
+    Check(s.voice.IsIdle(), "muted question did not return to idle");
+}
 }  // namespace
 
 int main() {
@@ -184,5 +286,17 @@ int main() {
         TestLateEvents(true);
         TestLateEvents(false);
     }
+    TestQuestion(false, true, false);
+    TestQuestion(true, true, false);
+    TestQuestion(true, false, false);
+    TestQuestion(true, true, true);
+    TestQuestion(false, true, true);
+    TestMissingModel(false);
+    TestMissingModel(true);
+    RevokeOptInBeforeListening();
+    MuteDuringSettle();
+    MuteDuringHaAnswer(false);
+    MuteDuringHaAnswer(true);
+    std::puts("HA question routing, strict-local refusal, mic mute and independent wake: PASS");
     std::puts("PASS: four preemption sequences x 10, including late HA events and playback callbacks.");
 }

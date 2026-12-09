@@ -38,7 +38,7 @@ class Preferences {
     // WebRTC noise suppression, 0 = off, 1..4 = suppression strength.
     int mic_noise_suppression = 2;
 
-    // "ha" or "local"; nullopt = CLI default.
+    // "ha", "local" or "local_ha_questions"; nullopt = CLI default.
     std::optional<std::string> voice_backend;
 
     // Local TTS speed in words per minute; nullopt = built-in default.

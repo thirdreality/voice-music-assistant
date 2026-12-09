@@ -70,7 +70,8 @@ void Application::StartVoice() {
         voice_cfg.conversation_agent = cli.conversation_agent;
         satellite->EnableLocalVoice(std::move(voice_cfg));
     }
-    LVA_LOGI(kTag, "voice backend=%s", use_local_voice ? "local" : "ha");
+    LVA_LOGI(kTag, "voice backend=%s", use_local_voice ? "local" :
+             (state.RequestedVoiceBackend() == "ha" ? "ha" : "waiting for local STT"));
 
     satellite->SetShadowWakeEngine(webrtc_processor ? linear_wakeword_engine.get() : nullptr);
 

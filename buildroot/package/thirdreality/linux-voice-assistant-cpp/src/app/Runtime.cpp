@@ -55,7 +55,7 @@ void Application::OnPeriodicTick() {
         (update_entity_ptr && update_entity_ptr->AutomaticBusy()) ||
         satellite->WakeConfigurationBusy());
 
-    const bool want_local = state.preferences.voice_backend.value_or(cli.voice_backend) == "local";
+    const bool want_local = IsLocalBackend(state.preferences.voice_backend.value_or(cli.voice_backend));
     if (stt_model_downloader && want_local && !use_local_voice && !restart_for_backend) {
         using Phase = lva::tr::ModelDownloader::Phase;
         const auto st = stt_model_downloader->GetStatus();
@@ -65,33 +65,16 @@ void Application::OnPeriodicTick() {
                                ": the speech model is "
                                "ready. Switching to local speech.");
             restart_for_backend = true;
-        } else if (st.phase == Phase::kMissing && !state.network_policy.Allowed()) {
-            state.PersistVoiceBackend("ha");
-            if (state.broadcast) backend_select_ptr->OnSubscribeStates(state.broadcast);
-            state.NotifyHa(kVoiceNotifyId, kVoiceNotifyTitle,
-                           state.name +
-                               ": automatic speech model download is disabled or was cancelled. "
-                               "Speech Processing is set back to Home Assistant; select 3R Speaker "
-                               "to explicitly download the missing model.");
-        } else if (st.phase == Phase::kFailed) {
-            // Local speech cannot work; show HA as the backend
-            // again instead of a choice that is not in effect.
-            LVA_LOGW(kTag,
-                     "STT model download failed (%s); "
-                     "voice backend back to ha",
-                     st.error.c_str());
-            state.PersistVoiceBackend("ha");
-            if (state.broadcast) {
-                backend_select_ptr->OnSubscribeStates(state.broadcast);
+        } else if (st.phase == Phase::kFailed ||
+                   (st.phase == Phase::kMissing && !state.network_policy.Allowed())) {
+            if (!reported_stt_unavailable) {
+                reported_stt_unavailable = true;
+                state.NotifyHa(kVoiceNotifyId, kVoiceNotifyTitle,
+                               state.name + ": local speech is unavailable. Select local speech "
+                               "again to retry the model download, or select Home Assistant to use HA.");
             }
-            state.NotifyHa(kVoiceNotifyId, kVoiceNotifyTitle,
-                           state.name +
-                               ": the speech model "
-                               "download failed (" +
-                               st.error +
-                               "). Speech Processing is set back to "
-                               "Home Assistant; pick 3R Speaker to "
-                               "try again.");
+        } else {
+            reported_stt_unavailable = false;
         }
     }
     if (restart_for_backend && satellite->IsIdle()) {

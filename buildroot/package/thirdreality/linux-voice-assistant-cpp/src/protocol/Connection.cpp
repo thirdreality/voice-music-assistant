@@ -253,9 +253,10 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
             constexpr std::uint32_t kMultiChannelAudio = 1u << 6;
             constexpr std::uint32_t kWakeWordAudio = 1u << 7;
             constexpr std::uint32_t kVoiceFeatureFlags =
-                (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) |
+                (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4) |
                 kMultiChannelAudio | kWakeWordAudio;
-            resp.set_voice_assistant_feature_flags(kVoiceFeatureFlags);
+            resp.set_voice_assistant_feature_flags(kVoiceFeatureFlags |
+                (state_.AllowsHaQuestionAudio() ? (1u << 5) : 0u));
 
             return Send(resp);
         }

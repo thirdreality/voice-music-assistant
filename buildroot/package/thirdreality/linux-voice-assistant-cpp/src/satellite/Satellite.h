@@ -112,6 +112,14 @@ class Satellite {
                       bool start_conversation);
 
     // Local voice backend; main thread only.
+    // Keep HA's answer on its own Assist run. New wakes use the configured backend.
+    bool ha_question_prompt_ = false;
+    bool ha_question_answer_ = false;
+    // A refused ask_question must close HA's pending answer future without sending PCM.
+    bool declining_question_ = false;
+    std::chrono::steady_clock::time_point decline_deadline_{};
+    void DeclineHaQuestion(bool already_requested = false);
+    bool UseLocalInput() const { return LocalVoiceEnabled() && !ha_question_answer_; }
     bool LocalVoiceEnabled() const { return local_.stt != nullptr; }
     void BeginLocalListening(bool include_wake_audio = false, bool guard_wake_chime = false);
     void PollLocalVoice();

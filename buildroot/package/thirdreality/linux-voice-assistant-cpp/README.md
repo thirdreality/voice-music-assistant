@@ -255,8 +255,12 @@ ESPHome's sendspin hub + media_source + speaker_source design.
 
 ## Local voice backend
 
-Selected in HA with the "Speech Processing" select (`Home Assistant` /
-`3R Speaker`), saved as `voice_backend` in `/data/conf/sound.json`.
+The **Speech Processing** select offers three choices. `Home Assistant` sends
+voice to HA. `3R Speaker` processes speech locally. With
+`3R Speaker (send HA question answers to HA)`, ordinary wakes still use local
+speech, and the first spoken answer to an HA-initiated question is sent to
+the requesting HA Assist pipeline. The selection is saved as `voice_backend`
+in `/data/conf/sound.json`.
 `--voice-backend` only sets the default.
 
 - The TTS voice (`amy`, 2.8 MB) and the espeak-ng phonemizer data ship
@@ -267,9 +271,10 @@ Selected in HA with the "Speech Processing" select (`Home Assistant` /
   allowed. Selecting `3R Speaker` explicitly can request a download even
   with background access off. Downloads resume after a drop, and the file
   is installed only after its sha256 matches.
-- Picking `3R Speaker` before the model is installed keeps HA in use and
-  shows an HA notification with the download progress. When the
-  download finishes (or fails) another notification replaces it.
+- While a local model is missing or downloading, ordinary wake input waits for
+  the model. A download failure leaves the selected processing mode in place.
+  Select local processing again to retry, or select Home Assistant to process
+  ordinary voice commands on HA.
 - Switching backend restarts LVA (once the current voice turn ends);
   the init script's monitor starts it again within ~10 s.
 - "Speech Rate (Local TTS)" (100-250 wpm, 165 = normal speed) applies

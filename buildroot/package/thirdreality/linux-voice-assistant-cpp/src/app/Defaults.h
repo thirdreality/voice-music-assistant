@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <string>
 
 namespace lva::app {
 
@@ -22,6 +23,12 @@ inline constexpr const char* kSttModelPath = "/data/models/stt/ggml-tiny.en-q5_1
 
 inline constexpr const char* kVoiceBackendHa = "Home Assistant";
 inline constexpr const char* kVoiceBackendLocal = "3R Speaker";
+inline constexpr const char* kVoiceBackendLocalQuestions = "3R Speaker (send HA question answers to HA)";
+inline constexpr const char* kLocalQuestionsBackend = "local_ha_questions";
+
+inline bool IsLocalBackend(const std::string& backend) {
+    return backend == "local" || backend == kLocalQuestionsBackend;
+}
 
 inline constexpr int kDefaultTtsRate = 165;  // words per minute = speed 1.0
 

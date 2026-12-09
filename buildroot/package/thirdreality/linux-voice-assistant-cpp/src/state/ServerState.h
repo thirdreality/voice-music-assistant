@@ -41,6 +41,15 @@ class ServerState {
 
     std::int64_t continue_conversation_delay_ns = 500'000'000LL;
     int wake_pre_roll_ms = 200;
+    // Explicitly selected backend policy, including while a local model is loading.
+    std::string default_voice_backend = "ha";
+    const std::string& RequestedVoiceBackend() const noexcept {
+        return preferences.voice_backend ? *preferences.voice_backend : default_voice_backend;
+    }
+    bool AllowsHaQuestionAudio() const noexcept {
+        const auto& mode = RequestedVoiceBackend();
+        return mode == "ha" || mode == "local_ha_questions";
+    }
 
     // Runtime side effects are supplied by the application, never discovered
     // through concrete service pointers. Invoked on the main loop only.
