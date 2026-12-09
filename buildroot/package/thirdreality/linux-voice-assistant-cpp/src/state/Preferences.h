@@ -44,11 +44,12 @@ class Preferences {
     bool sendspin_enabled = true;
 
     // sound.json microphone switch.
-    int mic_mute = 1;    // 0 = muted, 1 = unmuted (matches GPIO 438)
+    // Absent or invalid values carry no instruction for the running device.
+    std::optional<int> mic_mute;  // 0 = muted, 1 = unmuted (GPIO 438)
 
     Format format() const noexcept { return format_; }
     bool mic_noise_default_applied() const noexcept { return mic_noise_default_applied_; }
-    bool is_mic_muted() const noexcept { return mic_mute == 0; }
+    bool is_mic_muted() const noexcept { return mic_mute.value_or(format_ == Format::kSound ? 0 : 1) == 0; }
     void set_mic_muted(bool muted) noexcept { mic_mute = muted ? 0 : 1; }
 
     static Preferences ForPath(const std::filesystem::path& storage_path);

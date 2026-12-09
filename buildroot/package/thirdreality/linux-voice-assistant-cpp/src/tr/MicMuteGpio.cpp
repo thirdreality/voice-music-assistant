@@ -58,8 +58,15 @@ bool MicMuteGpio::ReadAndApplyOnce() {
     int v = -1;
     if (!ReadRaw(&v)) return false;
     last_value_ = v;
-    const bool muted = GpioToMuted(v);
-    state_.PersistMuted(muted);
+    // A daemon-only restart can inherit an already exported, high GPIO
+    // even when sound.json was lost. Keep the cold-start privacy default.
+    if (state_.preferences.format() == state::Preferences::Format::kSound &&
+        !state_.preferences.mic_mute.has_value()) {
+        SyncToHardware(true);
+        state_.PersistMuted(true);
+    } else {
+        state_.PersistMuted(GpioToMuted(v));
+    }
     return true;
 }
 

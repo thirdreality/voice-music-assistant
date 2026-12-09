@@ -8,18 +8,10 @@ SETTINGS_CONF="/data/conf/settings.json"
 DEVICE_CONF_BAK="/usr/share/thirdreality/conf/device.json"
 DEVICE_CONF="/data/conf/device.json"
 
-# mic_mute=1->unmute
-if [ ! -s "$SOUND_CONF" ] || ! jq empty "$SOUND_CONF" 2>/dev/null; then
-    cat > "$SOUND_CONF" <<EOF
-{
-    "volume": 50,
-    "mic_mute": 1
-}
-EOF
-fi
-
-VOL=$(jq -r '.volume // 50' "$SOUND_CONF")
-MIC_MUTE=$(jq -r '.mic_mute // 1' "$SOUND_CONF")
+. /usr/share/thirdreality/script/sound-config.sh
+MIC_MUTE=$(boot_microphone_level "$SOUND_CONF" "$DEVICE_CONF" "$SETTINGS_CONF")
+VOL=$(jq -r '.volume // 50' "$SOUND_CONF" 2>/dev/null)
+VOL=${VOL:-50}
 
 if [ ! -f "$DEVICE_CONF" ] || [ ! -s "$DEVICE_CONF" ] || ! jq empty "$DEVICE_CONF" 2>/dev/null; then
     cp "$DEVICE_CONF_BAK" "$DEVICE_CONF"
@@ -86,6 +78,8 @@ if [ ! -d "/sys/class/gpio/gpio438" ]; then
     echo 438 > /sys/class/gpio/export
     echo out > /sys/class/gpio/gpio438/direction
     echo "$MIC_MUTE" > /sys/class/gpio/gpio438/value
+elif [ "$MIC_MUTE" = 0 ]; then
+    echo 0 > /sys/class/gpio/gpio438/value
 fi
 
 killall tr_ledring 2>/dev/null || true

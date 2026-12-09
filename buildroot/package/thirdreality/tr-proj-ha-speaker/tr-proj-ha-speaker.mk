@@ -29,6 +29,7 @@ define TR_PROJ_HA_SPEAKER_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0644 $(@D)/audio/ready_to_connect_ha.wav ${REALITY_DIR}/audio/ready_to_connect_ha.wav
 
 	$(INSTALL) -D -m 0755 $(@D)/script/setup_env.sh ${REALITY_DIR}/script/setup_env.sh
+	$(INSTALL) -D -m 0644 $(@D)/script/sound-config.sh ${REALITY_DIR}/script/sound-config.sh
 	$(INSTALL) -D -m 0755 $(@D)/script/wifi_connect ${REALITY_DIR}/script/wifi_connect
 	$(INSTALL) -D -m 0755 $(@D)/script/netmonitor ${REALITY_DIR}/script/netmonitor
 	$(INSTALL) -D -m 0755 $(@D)/script/network-policy.sh ${REALITY_DIR}/script/network-policy.sh

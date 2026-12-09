@@ -182,8 +182,13 @@ void PopulateFromJson(Preferences& out,
                          : Clamp01(raw);
     }
 
-    out.thinking_sound        = CoerceInt(obj.value("thinking_sound", 0), 0) ? 1 : 0;
-    out.mic_mute              = CoerceInt(obj.value("mic_mute", 1), 1) == 0 ? 0 : 1;
+    if (auto it = obj.find("thinking_sound"); it != obj.end()) {
+        out.thinking_sound = CoerceInt(*it, 0) ? 1 : 0;
+    }
+    if (auto it = obj.find("mic_mute"); it != obj.end()) {
+        if (*it == 1 || *it == true || *it == "1") out.mic_mute = 1;
+        if (*it == 0 || *it == false || *it == "0") out.mic_mute = 0;
+    }
     if (const auto it = obj.find("mic_noise_suppression"); it != obj.end()) {
         out.mic_noise_suppression = CoerceInt(*it, out.mic_noise_suppression);
     }
@@ -210,8 +215,9 @@ void PopulateFromJson(Preferences& out,
         it != obj.end() && it->is_number_integer()) {
         out.tts_rate = it->get<int>();
     }
-    out.sendspin_enabled =
-        CoerceInt(obj.value("sendspin_enabled", 1), 1) != 0;
+    if (auto it = obj.find("sendspin_enabled"); it != obj.end()) {
+        out.sendspin_enabled = CoerceInt(*it, 1) != 0;
+    }
 }
 
 void ApplyToJson(const Preferences& prefs, nlohmann::json& obj) {
@@ -297,6 +303,14 @@ Preferences Preferences::LoadFromFile(const std::filesystem::path& storage_path,
                                        bool* loaded, bool* corrupt) {
     if (loaded) *loaded = false;
     if (corrupt) *corrupt = false;
+    auto corrupt_defaults = [&] {
+        if (corrupt) *corrupt = true;
+        auto p = ForPath(storage_path);
+        // setup_env leaves damaged JSON for recovery; keep the board's
+        // 50-percent boot volume when the writer rebuilds the snapshot.
+        if (p.format() == Format::kSound) p.volume = 0.5;
+        return p;
+    };
     std::string text;
     const auto status = ReadText(storage_path, text);
     if (status == ReadStatus::kMissing) {
@@ -315,17 +329,15 @@ Preferences Preferences::LoadFromFile(const std::filesystem::path& storage_path,
     try {
         obj = nlohmann::json::parse(text);
     } catch (const std::exception& e) {
-        if (corrupt) *corrupt = true;
         Warn(storage_path, "failed to parse %s as JSON: %s",
                  storage_path.c_str(), e.what());
-        return ForPath(storage_path);
+        return corrupt_defaults();
     }
 
     if (!obj.is_object()) {
-        if (corrupt) *corrupt = true;
         Warn(storage_path, "preferences file %s is not a JSON object",
                  storage_path.c_str());
-        return ForPath(storage_path);
+        return corrupt_defaults();
     }
 
     Preferences p;
