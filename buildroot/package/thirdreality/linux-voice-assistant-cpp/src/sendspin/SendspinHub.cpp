@@ -751,8 +751,10 @@ class PulseSink {
 
             if (drop_data != nullptr && *drop_data) return length;
             if (written > 0) return written;
-            if (timeout_ms == 0 ||
-                std::chrono::steady_clock::now() >= deadline) {
+            if (std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            if (std::chrono::steady_clock::now() >= deadline) {
                 pa_threaded_mainloop_lock(mainloop_);
                 if (stream_active_ && format_drain_ == nullptr) {
                     ++consecutive_zero_writes_;
@@ -783,9 +785,7 @@ class PulseSink {
                 pa_threaded_mainloop_unlock(mainloop_);
                 return (drop_data != nullptr && *drop_data) ? length : 0;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        } while (std::chrono::steady_clock::now() < deadline);
-        return 0;
+        } while (true);
     }
 
    private:
