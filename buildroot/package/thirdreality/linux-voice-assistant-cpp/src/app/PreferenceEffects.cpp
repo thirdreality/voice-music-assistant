@@ -24,7 +24,10 @@ void Application::BindPreferenceEffects() {
                 const int percent = static_cast<int>(volume * 100.0 + 0.5);
                 lva::tr::SetSystemVolume(percent);
                 lva::tr::ShowVolumeChanged();
-                if (sendspin_active) sendspin_hub->SetVolume(percent);
+                if (sendspin_active) {
+                    const auto requested = state.volume.load(std::memory_order_relaxed);
+                    sendspin_hub->SetVolume(static_cast<int>(requested * 100.0 + 0.5));
+                }
                 if (media_player_entity) media_player_entity->BroadcastState();
             },
         .muted_changed =

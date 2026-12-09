@@ -215,6 +215,9 @@ void PopulateFromJson(Preferences& out,
         const auto v = it->get<std::string>();
         if (v == "ha" || v == "local") out.voice_backend = v;
     }
+    if (auto it = obj.find("media_muted"); it != obj.end() && it->is_boolean()) {
+        out.media_muted = it->get<bool>();
+    }
     if (auto it = obj.find("tts_rate");
         it != obj.end() && it->is_number_integer()) {
         out.tts_rate = it->get<int>();
@@ -240,6 +243,7 @@ void ApplyToJson(const Preferences& prefs, nlohmann::json& obj) {
         else obj.erase("active_wake_types");
     }
 
+    obj["media_muted"] = prefs.media_muted;
     obj["thinking_sound"] = prefs.thinking_sound ? 1 : 0;
 
     if (prefs.format() == Preferences::Format::kSound) {
@@ -373,7 +377,7 @@ bool Preferences::SaveFields(const std::filesystem::path& storage_path,
 std::set<std::string> Preferences::AllFields() {
     return {"active_wake_types", "active_wake_words", "volume", "thinking_sound", "mic_mute", "mic_noise_suppression",
             "wake_word_1_sensitivity", "wake_word_2_sensitivity", "stop_word_sensitivity",
-            "continue_conversation_delay", "voice_backend", "tts_rate", "sendspin_enabled"};
+            "continue_conversation_delay", "voice_backend", "tts_rate", "sendspin_enabled", "media_muted"};
 }
 
 std::set<std::string> Preferences::ChangedFields(const Preferences& previous) const {
@@ -393,6 +397,7 @@ std::set<std::string> Preferences::ChangedFields(const Preferences& previous) co
     changed("continue_conversation_delay", continue_conversation_delay,
             previous.continue_conversation_delay);
     changed("voice_backend", voice_backend, previous.voice_backend);
+    changed("media_muted", media_muted, previous.media_muted);
     changed("tts_rate", tts_rate, previous.tts_rate);
     changed("sendspin_enabled", sendspin_enabled, previous.sendspin_enabled);
     return keys;

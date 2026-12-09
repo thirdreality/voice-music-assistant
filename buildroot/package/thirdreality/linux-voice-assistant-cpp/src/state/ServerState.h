@@ -98,6 +98,10 @@ class ServerState {
     }
 
     void PersistVolume(double new_volume);
+    double OutputVolume() const {
+        return preferences.media_muted ? 0.0 : volume.load(std::memory_order_relaxed);
+    }
+    void PersistMediaMuted(bool muted);
 
     void PersistMuted(bool new_muted);
 

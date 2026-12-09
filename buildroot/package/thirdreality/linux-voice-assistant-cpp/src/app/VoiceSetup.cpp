@@ -27,13 +27,14 @@ void Application::StartVoice() {
     state.wake_pre_roll_ms = cli.wake_pre_roll_ms;
     satellite = std::make_unique<lva::satellite::Satellite>(
         state, *satellite_ring, *wakeword_engine, announce_player.get(), *music_player,
-        [this](bool ducked) {
-            if (sendspin_active) sendspin_hub->SetDucked(ducked);
+        [this](double level) {
+            if (sendspin_hub) sendspin_hub->SetDuckingLevel(level);
         },
         [this] { return sendspin_active && sendspin_hub->IsActive(); });
     media_player_entity->SetVoiceActions({
         .owns_announcement = [this] { return satellite->OwnsAnnouncePlayback(); },
         .prepare_announcement = [this] { satellite->PrepareForMediaAnnouncement(); },
+        .foreground_playing = [this](bool active) { satellite->SetForegroundPlaying(active); },
     });
     state.handle_voice_message = [this](std::uint32_t id,
                                         const ::google::protobuf::MessageLite& message) {

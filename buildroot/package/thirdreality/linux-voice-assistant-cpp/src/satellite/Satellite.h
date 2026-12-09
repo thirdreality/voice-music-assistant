@@ -41,7 +41,7 @@ class Satellite {
               lva::audio::WakeWordEngine& engine,
               lva::audio::IAudioPlayer* announce_player,
               lva::audio::IAudioPlayer& music_player,
-              std::function<void(bool)> duck_sendspin,
+              std::function<void(double)> duck_sendspin,
               std::function<bool()> sendspin_playing = {});
     ~Satellite();
 
@@ -54,6 +54,7 @@ class Satellite {
     void OnStopDetected();
 
     void OnTapPressed();
+    void SetForegroundPlaying(bool active);
     bool AbortSpeechIfSpeaking();
     void PrepareForMediaAnnouncement();
     bool OwnsAnnouncePlayback() const;
@@ -144,11 +145,12 @@ class Satellite {
     void OnTimerSoundEof(bool success);
     void Duck();
     void Unduck();
+    void UpdateMusicDucking();
 
     void EndCheckedWake(const char* reason, bool accepted, bool notify_ha = true);
 
     lva::audio::IAudioPlayer* music_player_;
-    std::function<void(bool)> duck_sendspin_;
+    std::function<void(double)> duck_sendspin_;
     std::function<bool()> sendspin_playing_;
     lva::state::ServerState&    state_;
     lva::audio::PcmRingBuffer&  mic_ring_;
@@ -197,7 +199,10 @@ class Satellite {
     std::string                           ringing_timer_id_;
     std::chrono::steady_clock::time_point timer_ring_start_{};
 
-    bool   ducked_           = false;
+    bool voice_ducked_ = false;
+    bool foreground_playing_ = false;
+    double ducking_level_ = 0.0;  // 0 = ordinary level, 1 = full attenuation
+    std::chrono::steady_clock::time_point release_started_{};
 
     std::atomic<std::int64_t> refractory_until_ns_{0};
 

@@ -34,6 +34,7 @@ class MediaPlayerEntity final : public Entity {
     struct VoiceActions {
         std::function<bool()> owns_announcement;
         std::function<void()> prepare_announcement;
+        std::function<void(bool)> foreground_playing;
     };
     void SetVoiceActions(VoiceActions actions) { voice_ = std::move(actions); }
     ~MediaPlayerEntity() override;
@@ -41,8 +42,7 @@ class MediaPlayerEntity final : public Entity {
     void BroadcastState();
     bool IsPlaying() const;
     void PausePlayback();
-    // TAP when nothing plays: resume paused mpv music, else ask the
-    // Sendspin group to play.
+    // A paused ordinary announcement remains the panel transport target.
     void ResumePlayback();
 
     // Sendspin is a second media source next to the mpv music player, as
@@ -76,8 +76,7 @@ class MediaPlayerEntity final : public Entity {
     Source     last_source_     = Source::kNone;
     lva::audio::PlayerState last_music_state_ = lva::audio::PlayerState::kIdle;
     PlayState  play_state_      = PlayState::kIdle;
-    bool       muted_           = false;
-    double     pre_mute_volume_ = 1.0;
+
 };
 
 }  // namespace lva::entities

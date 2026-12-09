@@ -23,6 +23,7 @@ class Preferences {
     std::optional<std::vector<std::string>> active_wake_types;
 
     std::optional<double> volume;
+    bool media_muted = false;
 
     // 0 = disabled, 1 = enabled. Anything outside is treated as 0.
     int thinking_sound = 0;

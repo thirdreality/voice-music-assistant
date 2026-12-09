@@ -55,6 +55,9 @@ if ! amixer cset name='PDM Gain' 30% > /dev/null 2>&1; then
     echo "Warning: failed to set the PDM capture reference level"
 fi
 # set volume
+if jq -e '.media_muted == true' "$SOUND_CONF" >/dev/null 2>&1; then
+    VOL=0
+fi
 VOLUME_READY=0
 for attempt in 1 2 3 4 5 6 7 8 9 10; do
     if /usr/bin/tr-volume set "$VOL" > /dev/null 2>&1; then

@@ -47,6 +47,8 @@ bool Application::SetSendspinRunning(bool run) {
         if (!sendspin_hub->Start()) return false;
         sendspin_active = true;
         media_player_entity->SetSendspin(sendspin_hub.get());
+        sendspin_hub->SetMuted(state.preferences.media_muted);
+        sendspin_hub->SetVolume(static_cast<int>(state.volume.load(std::memory_order_relaxed) * 100.0 + 0.5));
         lva::proto::MdnsPublisher::Options opts;
         opts.name = state.name;
         opts.type = "_sendspin._tcp";

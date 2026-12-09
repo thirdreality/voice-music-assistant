@@ -74,15 +74,10 @@ class SendspinHub {
 
     void ConnectTo(const std::string& url);
 
-    // Local volume / mute, reported to the server. Volume updates are
-    // ignored while muted (LVA mutes by setting volume 0).
     void SetVolume(int percent);
     void SetMuted(bool muted);
-
-    // Two independent duck requests (voice turn, HA announcement); the
-    // stream is ducked while either is set.
-    void SetDucked(bool ducked);
-    void SetAnnouncementDucked(bool ducked);
+    // Fraction of the full music attenuation, from 0 (normal) to 1 (ducked).
+    void SetDuckingLevel(double level);
 
     void ToggleLed();
 

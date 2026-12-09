@@ -51,7 +51,6 @@ MediaPlayerEntity::MediaPlayerEntity(std::uint32_t key,
                                      lva::audio::WebRtcProcessor* processor)
     : Entity(key, kObjectId, kDisplayName), state_(state), announce_player_(announce_player),
       processor_(processor), player_(player) {
-    pre_mute_volume_ = state_.volume.load(std::memory_order_relaxed);
     if (player_ != nullptr) {
         player_->SetStateChangedCallback(
             [this](lva::audio::PlayerState s) { OnPlayerStateChanged(s); });
@@ -105,10 +104,8 @@ void MediaPlayerEntity::OnPlayerStateChanged(lva::audio::PlayerState s) {
         }
     }
 
-    // Duck Sendspin under an HA announcement, like ESPHome's on_announcement
-    // mixer ducking. Voice turns duck through the satellite.
-    if (sendspin_ != nullptr) {
-        sendspin_->SetAnnouncementDucked(CommandPlayer() != player_);
+    if (voice_.foreground_playing && announce_player_ != nullptr && announce_player_ != player_) {
+        voice_.foreground_playing(IsActiveState(announce_player_->State()));
     }
 
     const auto new_local = CurrentPlayState();
@@ -138,16 +135,9 @@ MediaPlayerEntity::PlayState MediaPlayerEntity::CurrentPlayState() const {
 }
 
 bool MediaPlayerEntity::IsPlaying() const {
-    const auto is_playing = [](lva::audio::IAudioPlayer* player) {
-        if (player == nullptr) return false;
-        const auto state = player->State();
-        return state == lva::audio::PlayerState::kLoading ||
-               state == lva::audio::PlayerState::kPlaying;
-    };
-    if (is_playing(player_)) return true;
-    if (SendspinActive()) return true;
-    auto* command_player = CommandPlayer();
-    return command_player != player_ && is_playing(command_player);
+    auto* target = CommandPlayer();
+    if (target != player_) return IsActiveState(target->State());
+    return SendspinActive() || (target && IsActiveState(target->State()));
 }
 
 bool MediaPlayerEntity::SendspinActive() const {
@@ -178,32 +168,22 @@ lva::audio::IAudioPlayer* MediaPlayerEntity::CommandPlayer() const {
 }
 
 void MediaPlayerEntity::PausePlayback() {
-    const auto is_playing = [](lva::audio::IAudioPlayer* player) {
-        if (player == nullptr) return false;
-        const auto state = player->State();
-        return state == lva::audio::PlayerState::kLoading ||
-               state == lva::audio::PlayerState::kPlaying;
-    };
-    auto* command_player = CommandPlayer();
-    if (is_playing(player_)) player_->Pause();
-    if (command_player != player_ && is_playing(command_player)) {
-        command_player->Pause();
+    auto* target = CommandPlayer();
+    if (target == player_ && SendspinActive()) {
+        sendspin_->Pause();
+    } else if (target && IsActiveState(target->State())) {
+        target->Pause();
     }
-    if (SendspinActive()) sendspin_->Pause();
-    const auto state = command_player != nullptr
-        ? command_player->State()
-        : lva::audio::PlayerState::kIdle;
-    OnPlayerStateChanged(state);
 }
 
 void MediaPlayerEntity::ResumePlayback() {
-    if (player_ != nullptr &&
-        player_->State() == lva::audio::PlayerState::kPaused &&
-        last_source_ != Source::kSendspin) {
-        player_->Resume();
-        return;
+    auto* target = CommandPlayer();
+    if (target && target->State() == lva::audio::PlayerState::kPaused &&
+        (target != player_ || last_source_ != Source::kSendspin)) {
+        target->Resume();
+    } else if (target == player_ && sendspin_ != nullptr) {
+        sendspin_->Play();
     }
-    if (sendspin_ != nullptr) sendspin_->Play();
 }
 
 void MediaPlayerEntity::OnSendspinActiveChanged(bool active) {
@@ -228,25 +208,15 @@ void MediaPlayerEntity::OnSendspinActiveChanged(bool active) {
 }
 
 void MediaPlayerEntity::OnSendspinMuteRequest(bool muted) {
-    if (muted == muted_) return;
-    LVA_LOGI(kTag, "sendspin: mute -> %d", muted ? 1 : 0);
+    if (muted == state_.preferences.media_muted) return;
     ApplyMute(muted);
     BroadcastState();
 }
 
-// LVA mutes by setting the volume to 0. Sendspin gets a real mute flag
-// first, so the server keeps the pre-mute volume (the hub ignores volume
-// updates while muted).
 void MediaPlayerEntity::ApplyMute(bool mute) {
-    if (mute == muted_) return;
-    muted_ = mute;
+    if (state_.preferences.media_muted == mute) return;
+    state_.PersistMediaMuted(mute);
     if (sendspin_ != nullptr) sendspin_->SetMuted(mute);
-    if (mute) {
-        pre_mute_volume_ = state_.volume.load(std::memory_order_relaxed);
-        state_.PersistVolume(0.0);
-    } else {
-        state_.PersistVolume(pre_mute_volume_);
-    }
 }
 
 void MediaPlayerEntity::PlaySendspinUri(const std::string& uri) {
@@ -288,7 +258,7 @@ void MediaPlayerEntity::BroadcastState() {
     }
     resp.set_volume(static_cast<float>(
         state_.volume.load(std::memory_order_relaxed)));
-    resp.set_muted(muted_);
+    resp.set_muted(state_.preferences.media_muted);
     state_.broadcast(lva::proto::kIdMediaPlayerStateResponse, resp);
     LVA_LOGD(kTag, "broadcast state -> %d", static_cast<int>(play_state_));
 }
@@ -319,7 +289,7 @@ void MediaPlayerEntity::EmitState(const ResponseSink& sink) const {
     }
     resp.set_volume(static_cast<float>(
         state_.volume.load(std::memory_order_relaxed)));
-    resp.set_muted(muted_);
+    resp.set_muted(state_.preferences.media_muted);
     sink(lva::proto::kIdMediaPlayerStateResponse, resp);
 }
 
@@ -337,14 +307,14 @@ void MediaPlayerEntity::OnCommand(
 
     bool state_changed = false;
 
+    if (cmd.has_command() && cmd.command() == ::MEDIA_PLAYER_COMMAND_MUTE) {
+        ApplyMute(true);  // A combined mute + volume command must never raise the output.
+    }
     if (cmd.has_volume()) {
         const double v = std::clamp(static_cast<double>(cmd.volume()),
                                     0.0, 1.0);
         LVA_LOGI(kTag, "command: volume -> %.3f", v);
         state_.PersistVolume(v);
-        if (!muted_) {
-            pre_mute_volume_ = v;
-        }
         state_changed = true;
     }
 
@@ -406,18 +376,11 @@ void MediaPlayerEntity::OnCommand(
                 break;
             }
             case ::MEDIA_PLAYER_COMMAND_MUTE:
-                if (!muted_) {
-                    ApplyMute(true);
-                    state_changed = true;
-                }
-                LVA_LOGI(kTag, "command: MUTE");
+                state_changed = true;
                 break;
             case ::MEDIA_PLAYER_COMMAND_UNMUTE:
-                if (muted_) {
-                    ApplyMute(false);
-                    state_changed = true;
-                }
-                LVA_LOGI(kTag, "command: UNMUTE -> %.3f", pre_mute_volume_);
+                ApplyMute(false);
+                state_changed = true;
                 break;
             default:
                 LVA_LOGD(kTag, "command: ignoring unsupported subcommand %d",

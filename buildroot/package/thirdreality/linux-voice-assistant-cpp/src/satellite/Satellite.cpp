@@ -98,7 +98,7 @@ Satellite::Satellite(lva::state::ServerState& state,
                      lva::audio::WakeWordEngine& engine,
                      lva::audio::IAudioPlayer* announce_player,
                      lva::audio::IAudioPlayer& music_player,
-                     std::function<void(bool)> duck_sendspin,
+                     std::function<void(double)> duck_sendspin,
                      std::function<bool()> sendspin_playing)
     : music_player_(&music_player), duck_sendspin_(std::move(duck_sendspin)),
       sendspin_playing_(std::move(sendspin_playing)), state_(state), mic_ring_(mic_ring), engine_(engine),
@@ -752,21 +752,35 @@ void Satellite::PlayAnnouncementMedia(const std::string& media_id,
 }
 
 void Satellite::Duck() {
-    if (ducked_) return;
-    ducked_ = true;
-    if (duck_sendspin_) duck_sendspin_(true);
-    if (music_player_) {
-        music_player_->SetGain(kDuckFactor);
-    }
+    voice_ducked_ = true;
+    UpdateMusicDucking();
 }
 
 void Satellite::Unduck() {
-    if (!ducked_) return;
-    ducked_ = false;
-    if (duck_sendspin_) duck_sendspin_(false);
-    if (music_player_) {
-        music_player_->SetGain(1.0);
+    voice_ducked_ = false;
+    UpdateMusicDucking();
+}
+
+void Satellite::SetForegroundPlaying(bool active) {
+    foreground_playing_ = active;
+    UpdateMusicDucking();
+}
+
+void Satellite::UpdateMusicDucking() {
+    double level = 1.0;
+    if (voice_ducked_ || timer_ringing_ || foreground_playing_) {
+        release_started_ = {};
+    } else {
+        if (ducking_level_ == 0.0) return;
+        const auto now = std::chrono::steady_clock::now();
+        if (release_started_ == std::chrono::steady_clock::time_point{}) release_started_ = now;
+        // Recover over one second. A new foreground sound interrupts the ramp.
+        level = std::max(0.0, 1.0 - std::chrono::duration<double>(now - release_started_).count());
     }
+    if (level == ducking_level_) return;
+    ducking_level_ = level;
+    if (duck_sendspin_) duck_sendspin_(level);
+    music_player_->SetGain(1.0 - (1.0 - kDuckFactor) * level);
 }
 
 void Satellite::StartTimerRing(const std::string& timer_id) {
@@ -798,7 +812,7 @@ void Satellite::StartTimerRing(const std::string& timer_id) {
             return;
         }
     }
-    Duck();
+    UpdateMusicDucking();
     lva::tr::ShowTimerRinging(true);
 }
 
@@ -809,7 +823,7 @@ void Satellite::StopTimerRing() {
     if (announce_player_ != nullptr) {
         StopForeground();
     }
-    Unduck();
+    UpdateMusicDucking();
     lva::tr::ShowTimerRinging(false);
 }
 
@@ -1109,7 +1123,7 @@ void Satellite::OnLoopTick() {
     }
 
     CheckHaWatchdog();
-
+    UpdateMusicDucking();
     PumpAudioToHa();
 }
 

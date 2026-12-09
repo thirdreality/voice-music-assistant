@@ -637,11 +637,9 @@ class PulseSink {
 
     bool ok() const { return mainloop_ != nullptr; }
 
-    void SetDucked(bool ducked) {
-        ducked_.store(ducked, std::memory_order_relaxed);
-    }
-    void SetAnnouncementDucked(bool ducked) {
-        announce_ducked_.store(ducked, std::memory_order_relaxed);
+    void SetDuckingLevel(double level) {
+        // Preserve the prior 0.25 fully ducked gain. Q15 fits int16 PCM * gain in int32.
+        gain_q15_.store(static_cast<int>((1.0 - 0.75 * level) * 32768.0), std::memory_order_relaxed);
     }
 
     void Open(const PlayerStreamInfo& info) {
@@ -933,16 +931,12 @@ class PulseSink {
         LVA_LOGD(kTag, "closed PA stream");
     }
 
-    // -12 dB while ducked, same as the standalone client.
     void ApplyGain(std::uint8_t* data, std::size_t length) {
-        if (!ducked_.load(std::memory_order_relaxed) &&
-            !announce_ducked_.load(std::memory_order_relaxed)) {
-            return;
-        }
+        const int gain = gain_q15_.load(std::memory_order_relaxed);
+        if (gain == 32768) return;
         auto* samples = reinterpret_cast<std::int16_t*>(data);
-        const std::size_t count = length / sizeof(std::int16_t);
-        for (std::size_t i = 0; i < count; ++i) {
-            samples[i] = static_cast<std::int16_t>(samples[i] >> 2);
+        for (std::size_t i = 0; i < length / sizeof(*samples); ++i) {
+            samples[i] = static_cast<std::int16_t>((samples[i] * gain) >> 15);
         }
     }
 
@@ -953,8 +947,7 @@ class PulseSink {
     std::int64_t format_drain_deadline_us_ = 0;
     std::vector<std::uint8_t> write_buffer_;
     std::atomic<bool> shutting_down_{false};
-    std::atomic<bool> ducked_{false};
-    std::atomic<bool> announce_ducked_{false};
+    std::atomic<int> gain_q15_{32768};
     bool stream_active_ = false;
     std::uint32_t sample_rate_ = 48000;
     std::uint8_t channels_ = 2;
@@ -1395,7 +1388,6 @@ void SendspinHub::ConnectTo(const std::string& url) {
 void SendspinHub::SetVolume(int percent) {
     Impl& d = *impl_;
     const int clamped = std::clamp(percent, 0, 100);
-    if (d.player != nullptr && d.player->get_muted()) return;  // mute = vol 0
     d.config.initial_volume = clamped;
     if (d.player == nullptr || d.player->get_volume() == clamped) return;
     d.led.Suppress(2000000);
@@ -1408,11 +1400,7 @@ void SendspinHub::SetMuted(bool muted) {
     d.player->update_muted(muted);
 }
 
-void SendspinHub::SetDucked(bool ducked) { impl_->sink.SetDucked(ducked); }
-
-void SendspinHub::SetAnnouncementDucked(bool ducked) {
-    impl_->sink.SetAnnouncementDucked(ducked);
-}
+void SendspinHub::SetDuckingLevel(double level) { impl_->sink.SetDuckingLevel(level); }
 
 void SendspinHub::ToggleLed() { impl_->led.ToggleEnabled(); }
 

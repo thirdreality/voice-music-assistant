@@ -29,10 +29,17 @@ void ServerState::PersistVolume(double new_volume) {
     }
     volume.store(clamped, std::memory_order_relaxed);
     preferences.volume = clamped;
-    if (effects_.volume_changed) effects_.volume_changed(clamped);
+    if (effects_.volume_changed) effects_.volume_changed(OutputVolume());
     if (!SavePreferences()) {
         LVA_LOGW(kTag, "PersistVolume(%.4f): save failed", clamped);
     }
+}
+
+void ServerState::PersistMediaMuted(bool muted) {
+    if (preferences.media_muted == muted) return;
+    preferences.media_muted = muted;
+    if (effects_.volume_changed) effects_.volume_changed(OutputVolume());
+    if (!SavePreferences()) LVA_LOGW(kTag, "could not persist media mute");
 }
 
 void ServerState::PersistMuted(bool new_muted) {

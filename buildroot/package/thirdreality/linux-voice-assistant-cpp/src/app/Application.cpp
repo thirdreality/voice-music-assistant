@@ -203,7 +203,9 @@ bool Application::InitializeState() {
 
     if (state.preferences.volume.has_value()) {
         state.volume.store(*state.preferences.volume, std::memory_order_relaxed);
-        lva::tr::SetSystemVolumeSilent(static_cast<int>(*state.preferences.volume * 100.0 + 0.5));
+    }
+    if (state.preferences.volume.has_value() || state.preferences.media_muted) {
+        lva::tr::SetSystemVolumeSilent(static_cast<int>(state.OutputVolume() * 100.0 + 0.5));
     }
     state.mic_muted.store(state.preferences.is_mic_muted(), std::memory_order_relaxed);
     {
