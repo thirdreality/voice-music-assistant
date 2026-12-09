@@ -67,11 +67,12 @@ void LocalStt::PrepareUtterance() {
     buffering_wake_audio_ = true;
 }
 
-void LocalStt::BeginUtterance(bool include_wake_audio) {
+void LocalStt::BeginUtterance(bool include_wake_audio, bool guard_wake_chime) {
     std::lock_guard<std::mutex> lk(mutex_);
     const auto kept = KeepRecentAudio(
         include_wake_audio && buffering_wake_audio_ ? kWakeAudioSamples : 0);
     buffering_wake_audio_ = false;
+    guard_wake_chime_ = guard_wake_chime;
     started_ms_ = UnixMs() - static_cast<std::int64_t>(kept * 1000 / kSampleRate);
     ++generation_;
     active_ = true;
@@ -163,12 +164,14 @@ void LocalStt::ThreadMain() {
     while (!stop_requested_.load(std::memory_order_relaxed)) {
         std::uint64_t want_generation = 0;
         bool          want_active     = false;
+        bool          guard_wake_chime = false;
         std::int64_t  want_started_ms = 0;
         std::size_t   got             = 0;
         {
             std::lock_guard<std::mutex> lk(mutex_);
             want_generation = generation_;
             want_active     = active_;
+            guard_wake_chime = guard_wake_chime_;
             want_started_ms = started_ms_;
             if (want_active) {
                 got = ring_.Read(chunk.data(), chunk.size());
@@ -184,7 +187,7 @@ void LocalStt::ThreadMain() {
         }
 
         if (!decoding || decoding_generation != want_generation) {
-            engine_->Reset();
+            engine_->BeginUtterance(guard_wake_chime);
             decoding            = true;
             decoding_generation = want_generation;
             fed_samples         = 0;

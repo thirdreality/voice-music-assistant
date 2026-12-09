@@ -112,7 +112,7 @@ class Satellite {
 
     // Local voice backend; main thread only.
     bool LocalVoiceEnabled() const { return local_.stt != nullptr; }
-    void BeginLocalListening(bool include_wake_audio = false);
+    void BeginLocalListening(bool include_wake_audio = false, bool guard_wake_chime = false);
     void PollLocalVoice();
     void SendConversationRequest(const std::string& text);
     void OnActionResponse(std::uint32_t call_id, bool success,

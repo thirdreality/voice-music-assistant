@@ -43,6 +43,7 @@ class WhisperStt final : public ISpeechToText {
     std::string Result() const override { return text_; }
     bool IsFinal() const override { return final_; }
     void Reset() override;
+    void BeginUtterance(bool guard_wake_chime) override;
 
    private:
     enum class Background { kNormal, kQuiet, kSteadyNoise };
@@ -75,6 +76,7 @@ class WhisperStt final : public ISpeechToText {
     Background background_ = Background::kNormal;
     VoiceActivity normal_;
     VoiceActivity quiet_;
+    bool guard_wake_chime_ = true;
     int elapsed_ms_ = 0;
     bool final_ = false;
     std::string text_;

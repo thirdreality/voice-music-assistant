@@ -162,9 +162,15 @@ void WhisperStt::Reset() {
     background_ = Background::kNormal;
     normal_ = {};
     quiet_ = {};
+    guard_wake_chime_ = true;
     elapsed_ms_ = 0;
     final_ = false;
     text_.clear();
+}
+
+void WhisperStt::BeginUtterance(bool guard_wake_chime) {
+    Reset();
+    guard_wake_chime_ = guard_wake_chime;
 }
 
 void WhisperStt::VoiceActivity::Update(float level, float threshold,
@@ -241,7 +247,7 @@ void WhisperStt::AcceptWaveform(const std::int16_t* pcm, std::size_t n) {
         elapsed_ms_ += kFrameMs;
 
         ProfileBackground(rms);
-        if (elapsed_ms_ > config_.ignore_head_ms) {
+        if (!guard_wake_chime_ || elapsed_ms_ > config_.ignore_head_ms) {
             normal_.Update(rms, speech_rms_, audio_.size(), config_.min_speech_ms);
             if (background_ != Background::kNormal) {
                 const float noise_ratio = quiet_.confirmed ? kTailNoiseRatio : kOnsetNoiseRatio;
@@ -299,10 +305,19 @@ void WhisperStt::Transcribe() {
     constexpr std::size_t kMaxClip =
         static_cast<std::size_t>(kMaxAudioCtx - 64) * kSampleRate / 50;
     const std::size_t clip_begin = (end - begin > kMaxClip) ? end - kMaxClip : begin;
-    // Whisper needs at least 1 s of input.
-    const auto clip_samples = std::max(end - clip_begin, static_cast<std::size_t>(kSampleRate));
-    if (clip_samples > end - clip_begin) {
-        audio_.resize(end);
+    std::size_t clip_length = end - clip_begin;
+    // Immediate short replies can begin at sample zero. Give the decoder
+    // leading silence for the onset, using the same one-second minimum input.
+    constexpr std::size_t kShortReplyLead = kSampleRate / 5;
+    if (!guard_wake_chime_ && clip_begin == 0 && activity.start < kShortReplyLead &&
+        clip_length + kShortReplyLead <= kSampleRate) {
+        const auto lead = kShortReplyLead - activity.start;
+        audio_.insert(audio_.begin(), lead, 0.f);
+        clip_length += lead;
+    }
+    const auto clip_samples = std::max(clip_length, static_cast<std::size_t>(kSampleRate));
+    if (clip_samples > clip_length) {
+        audio_.resize(clip_begin + clip_length);
         audio_.resize(clip_begin + clip_samples, 0.f);
     }
     const double clip_s = static_cast<double>(clip_samples) / kSampleRate;

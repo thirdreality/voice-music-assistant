@@ -351,6 +351,7 @@ void Satellite::StartPipeline(const PendingWake& wake) {
     LVA_LOGI(kTag, "starting voice pipeline (wake='%s')",
              wake_word_phrase.c_str());
     active_wake_phrase_ = wake_word_phrase;
+    conversation_id_.clear();  // A fresh wake starts a new local conversation.
 
     refractory_until_ns_.store(now_ns + 2'000'000'000LL,
                                std::memory_order_relaxed);
@@ -423,7 +424,7 @@ void Satellite::StartPipeline(const PendingWake& wake) {
         if (!ok) LVA_LOGW(kTag, "wake sound failed; continuing voice without chime");
         // Audio recorded while this submitted chime was playing still belongs
         // to the user, including when the decoder reports a late failure.
-        if (local_voice && pipeline_active_) BeginLocalListening(true);
+        if (local_voice && pipeline_active_) BeginLocalListening(true, ok);
     });
     if (!started) {
         LVA_LOGW(kTag, "wake sound failed; continuing voice without chime");
@@ -669,6 +670,7 @@ void Satellite::FinishSpeech(bool success) {
         state_.broadcast(lva::proto::kIdVoiceAssistantAnnounceFinished, done);
     }
     if (continue_conversation_ && ScheduleContinuedListening("speech done")) return;
+    conversation_id_.clear();
     DisarmHaWatchdog();
     pipeline_active_ = false;
     continue_conversation_ = false;
@@ -1201,6 +1203,7 @@ void Satellite::CancelMicrophoneInput() {
     const bool was_waking = wake_sound_pending_.exchange(false, std::memory_order_acq_rel);
     const bool was_settling = continue_listen_at_ns_.exchange(0, std::memory_order_acq_rel) != 0;
     const bool was_local_listening = local_phase_ == LocalPhase::kListening;
+    conversation_id_.clear();
     {
         std::lock_guard<std::mutex> lock(pending_wake_mutex_);
         pending_wake_.reset();
@@ -1249,15 +1252,16 @@ void Satellite::StopLocalVoice() {
     local_ = {};
 }
 
-void Satellite::BeginLocalListening(bool include_wake_audio) {
+void Satellite::BeginLocalListening(bool include_wake_audio, bool guard_wake_chime) {
     if (!local_.stt->Ready()) {
         LVA_LOGW(kTag, "local STT not ready yet");
+        continue_conversation_ = false;
         SpeakLocal(kLocalSttUnavailable);
         return;
     }
     LVA_LOGI(kTag, "local STT listening");
     lva::tr::Show(lva::tr::LedState::Listening);
-    local_.stt->BeginUtterance(include_wake_audio);
+    local_.stt->BeginUtterance(include_wake_audio, guard_wake_chime);
     local_phase_ = LocalPhase::kListening;
 }
 
@@ -1444,6 +1448,7 @@ void Satellite::PollLocalTts() {
         if (local_speech_) {
             speech_active_ = false;
             local_speech_ = false;
+            continue_conversation_ = false;
             FinishLocalTurn();
         } else {
             PlayAnnouncementMedia(pending.fallback_media_id,
@@ -1457,6 +1462,7 @@ void Satellite::PollLocalTts() {
 
 void Satellite::SpeakLocal(const std::string& text) {
     if (!local_.tts || announce_player_ == nullptr || text.empty()) {
+        continue_conversation_ = false;
         FinishLocalTurn();
         return;
     }

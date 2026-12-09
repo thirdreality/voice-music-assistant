@@ -22,6 +22,8 @@ class ISpeechToText {
 
     // Prepare for the next utterance; the model stays loaded.
     virtual void Reset() = 0;
+    // Engines with onset detection can guard audio retained during a chime.
+    virtual void BeginUtterance(bool /*guard_wake_chime*/) { Reset(); }
 };
 
 }  // namespace lva::audio

@@ -42,7 +42,7 @@ class LocalStt {
 
     // Start collecting after wake while the player drains the chime.
     void PrepareUtterance();
-    void BeginUtterance(bool include_wake_audio = false);
+    void BeginUtterance(bool include_wake_audio = false, bool guard_wake_chime = false);
     void Cancel();
 
     // Returned once; empty string = nothing recognized.
@@ -68,6 +68,7 @@ class LocalStt {
     std::mutex                 mutex_;
     std::uint64_t              generation_ = 0;
     bool                       active_     = false;
+    bool                       guard_wake_chime_ = false;
     bool                       buffering_wake_audio_ = false;
     std::int64_t               started_ms_ = 0;
     std::optional<std::string> result_;

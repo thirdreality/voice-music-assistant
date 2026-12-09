@@ -76,7 +76,9 @@ def main():
         build_target("lva_speech", tmp / "liblva_speech.so")
         binary = tmp / "simulation"
         sysroot = build_target("linux-voice-assistant-cpp", binary, args.test)
+        # The target DT_RPATH may precede LD_LIBRARY_PATH. Load the freshly linked speech runtime.
         subprocess.run(["qemu-aarch64-static", "-L", str(sysroot), "-E",
+                        f"LD_PRELOAD={tmp / 'liblva_speech.so'}", "-E",
                         f"LD_LIBRARY_PATH={tmp}:{build}:{sysroot / 'usr/lib'}:{output / 'target/usr/lib'}",
                         str(binary), *args.test_args], check=True)
 
