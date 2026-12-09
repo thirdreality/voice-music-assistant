@@ -2,7 +2,10 @@
 set -euo pipefail
 testdir=$(cd -- "$(dirname -- "$0")" && pwd)
 d=$(mktemp -d /tmp/lva-sendspin-null.XXXXXX)
-PULSE_RUNTIME_PATH="$d" pulseaudio -n --daemonize=no --use-pid-file=no --exit-idle-time=-1 -L 'module-null-sink sink_name=sendspinqa' -L "module-native-protocol-unix socket=$d/native auth-anonymous=1" >"$d/pulse.log" 2>&1 &
+DBUS_SESSION_BUS_ADDRESS="unix:path=$d/unused-bus" PULSE_RUNTIME_PATH="$d" \
+    pulseaudio -n --daemonize=no --use-pid-file=no --exit-idle-time=-1 \
+    -L 'module-null-sink sink_name=sendspinqa' \
+    -L "module-native-protocol-unix socket=$d/native auth-anonymous=1" >"$d/pulse.log" 2>&1 &
 pulse_pid=$!
 cleanup() {
     kill "$pulse_pid" 2>/dev/null || true
