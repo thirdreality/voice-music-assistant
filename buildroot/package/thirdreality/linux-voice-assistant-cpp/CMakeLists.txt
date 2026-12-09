@@ -67,6 +67,7 @@ message(STATUS "Found libpulse-simple ${PULSE_SIMPLE_VERSION} via pkg-config")
 
 pkg_check_modules(WEBRTC_APM REQUIRED IMPORTED_TARGET webrtc-audio-processing-1)
 message(STATUS "Found webrtc-audio-processing ${WEBRTC_APM_VERSION} via pkg-config")
+pkg_check_modules(TR_AFE REQUIRED IMPORTED_TARGET tr-afe)
 
 pkg_check_modules(LIBCURL REQUIRED IMPORTED_TARGET libcurl)
 message(STATUS "Found libcurl ${LIBCURL_VERSION} via pkg-config")
@@ -82,7 +83,7 @@ message(STATUS "Found libpulse ${PULSE_VERSION} via pkg-config")
 
 # Static, staging only. Its Cflags carry the role defines that the public
 # headers depend on.
-pkg_check_modules(SENDSPIN REQUIRED IMPORTED_TARGET sendspin-cpp)
+pkg_check_modules(SENDSPIN REQUIRED IMPORTED_TARGET sendspin-cpp>=0.10.0)
 message(STATUS "Found sendspin-cpp ${SENDSPIN_VERSION} via pkg-config")
 
 find_package(Threads REQUIRED)
@@ -202,6 +203,8 @@ add_executable(linux-voice-assistant-cpp
     src/state/ServerState_Notify.cpp
     src/audio/LibMpvPlayer.cpp
     src/audio/PcmRingBuffer.cpp
+    src/audio/AfeConfig.cpp
+    src/audio/AfeTestCapture.cpp
     src/audio/AudioCapture.cpp
     src/audio/ExternalWakeWord.cpp
     src/audio/MicroFeatures.cpp
@@ -274,6 +277,7 @@ target_link_libraries(linux-voice-assistant-cpp
         PkgConfig::MPV
         PkgConfig::PULSE_SIMPLE
         PkgConfig::ALSA
+        PkgConfig::TR_AFE
         PkgConfig::WEBRTC_APM
         PkgConfig::LIBCURL
         PkgConfig::AVAHI_CLIENT
@@ -344,6 +348,18 @@ target_link_libraries(aec_loopback_test PRIVATE
     Threads::Threads
 )
 install(TARGETS aec_loopback_test RUNTIME DESTINATION bin)
+
+# Dev tool: compare capture routes against the same four-channel recording.
+add_executable(afe_pcm_replay
+    src/tools/afe_pcm_replay.cpp
+    src/audio/AfeConfig.cpp
+    src/audio/WebRtcProcessor.cpp
+    src/util/Log.cpp
+)
+target_include_directories(afe_pcm_replay PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(afe_pcm_replay PRIVATE
+    nlohmann_json::nlohmann_json PkgConfig::TR_AFE PkgConfig::WEBRTC_APM Threads::Threads)
+install(TARGETS afe_pcm_replay RUNTIME DESTINATION bin)
 
 # Unit test: exit 0 = pass.
 add_executable(conversation_reply_test

@@ -1,10 +1,12 @@
 #include "audio/WhisperStt.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <string_view>
 
 #include <malloc.h>
 
@@ -17,7 +19,17 @@ namespace {
 
 constexpr const char* kTag = "WhisperStt";
 constexpr int kSampleRate  = 16000;
-constexpr int kFrame       = 160;  // 10 ms
+constexpr int kFrameMs     = 10;
+constexpr int kFrame       = kSampleRate * kFrameMs / 1000;
+constexpr int kOnsetGapMs  = 30;
+constexpr int kOnsetSlackMs = 100;
+constexpr float kQuietRmsRatio = 0.5623413f;  // 5 dB below the normal gate.
+constexpr float kQuietBackgroundRatio = 0.3548134f;  // 9 dB below the normal gate.
+constexpr float kNormalSpeechPeakRms = 0.00707946f;  // -43 dBFS.
+constexpr float kSteadyNoiseRatio = 1.35f;
+constexpr float kOnsetNoiseRatio = 1.67f;
+constexpr float kTailNoiseRatio = 1.25f;
+constexpr int kQuietOnsetReductionMs = 40;
 
 // Buffer caps for lva-whisper-memory.patch.
 constexpr int kMaxAudioCtx = 750;
@@ -38,25 +50,41 @@ std::string Trim(const std::string& s) {
     return s.substr(b, e - b + 1);
 }
 
-// Whisper tiny sometimes loops on short clips ("What time is it? What time
-// is it? ..."). If the first sentence repeats, keep only the first one.
-std::string CollapseRepeats(const std::string& t) {
-    const auto end = t.find_first_of(".?!,");
-    if (end == std::string::npos) return t;
-    std::string first = Trim(t.substr(0, end + 1));
-    const auto next = t.find_first_not_of(' ', end + 1);
-    if (next == std::string::npos) return t;
+// Greedy decoding can repeat a whole phrase until it hits the token limit.
+std::string CollapseRepeats(const std::string& text) {
+    constexpr std::string_view kDelimiters = " \t\r\n.,?!";
+    auto normalized = text;
+    for (char& c : normalized) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    const std::string_view view(normalized);
+    std::vector<std::string_view> words;
+    for (auto begin = view.find_first_not_of(kDelimiters);
+         begin != std::string_view::npos;) {
+        const auto end = view.find_first_of(kDelimiters, begin);
+        words.push_back(view.substr(begin, end - begin));
+        begin = view.find_first_not_of(kDelimiters, end);
+    }
+    for (std::size_t phrase = 2; phrase <= words.size() / 2; ++phrase) {
+        const auto last = words[phrase - 1];
+        const auto end = static_cast<std::size_t>(last.data() - view.data()) + last.size();
+        const bool sentence = text[end] == '.' || text[end] == '?' || text[end] == '!';
+        if (words.size() < phrase * 3 &&
+            (!sentence || words.size() != phrase * 2)) continue;
 
-    const std::string body = first.substr(0, first.size() - 1);
-    if (body.empty() || t.compare(next, body.size(), body) != 0) return t;
-
-    if (first.back() == ',') first.pop_back();
-    return first;
+        std::size_t i = phrase;
+        while (i < words.size() && words[i] == words[i % phrase]) ++i;
+        if (i == words.size()) return text.substr(0, end + (sentence ? 1 : 0));
+    }
+    return text;
 }
 
-// "[BLANK_AUDIO]", "(music)", ... are not speech.
-bool IsNonSpeechAnnotation(const std::string& t) {
-    if (t.empty()) return true;
+// An English transcript needs a letter or digit. Whisper can emit only
+// punctuation or fragments of a music symbol for background noise.
+bool IsNonSpeech(const std::string& t) {
+    if (std::none_of(t.begin(), t.end(), [](unsigned char c) { return std::isalnum(c); })) {
+        return true;
+    }
     const char open = t.front();
     const char close = t.back();
     return (open == '[' && close == ']') || (open == '(' && close == ')') ||
@@ -65,7 +93,9 @@ bool IsNonSpeechAnnotation(const std::string& t) {
 
 }  // namespace
 
-WhisperStt::WhisperStt(Config config) : config_(std::move(config)) {}
+WhisperStt::WhisperStt(Config config)
+    : config_(std::move(config)),
+      speech_rms_(std::pow(10.0f, config_.speech_dbfs / 20.0f)) {}
 
 WhisperStt::~WhisperStt() { Stop(); }
 
@@ -125,45 +155,109 @@ void WhisperStt::Stop() {
 void WhisperStt::Reset() {
     audio_.clear();
     audio_.shrink_to_fit();
-    frame_.clear();
-    speech_start_ = 0;
-    last_speech_  = 0;
-    speech_ms_    = 0;
-    elapsed_ms_   = 0;
-    heard_speech_ = false;
-    final_        = false;
+    frame_energy_ = 0.f;
+    frame_samples_ = 0;
+    background_count_ = 0;
+    background_rms_ = 0.0f;
+    background_ = Background::kNormal;
+    normal_ = {};
+    quiet_ = {};
+    elapsed_ms_ = 0;
+    final_ = false;
     text_.clear();
+}
+
+void WhisperStt::VoiceActivity::Update(float level, float threshold,
+                                       std::size_t frame_end, int onset_ms) {
+    constexpr std::size_t kOnsetGap = kOnsetGapMs * kSampleRate / 1000;
+    const auto onset_window = static_cast<std::size_t>(
+        (onset_ms + kOnsetSlackMs) * kSampleRate / 1000);
+    if (level < threshold) {
+        if (!confirmed && frame_end - end > kOnsetGap) onset_duration_ms = 0;
+        return;
+    }
+
+    if (!confirmed) {
+        // Allow short unvoiced gaps inside a bounded onset window.
+        if (onset_duration_ms == 0 || frame_end - start > onset_window) {
+            start = frame_end - kFrame;
+            onset_duration_ms = 0;
+            peak = 0.0f;
+        }
+        onset_duration_ms += kFrameMs;
+        confirmed = onset_duration_ms >= onset_ms;
+    }
+    peak = std::max(peak, level);
+    end = frame_end;
+}
+
+void WhisperStt::ProfileBackground(float rms) {
+    if (background_count_ == background_frames_.size()) return;
+    background_frames_[background_count_++] = rms;
+    if (background_count_ < background_frames_.size()) return;
+
+    // The lower quintile discounts the wake chime and transients.
+    const auto low = background_frames_.begin() + background_frames_.size() / 5;
+    std::nth_element(background_frames_.begin(), low, background_frames_.end());
+    background_rms_ = *low;
+    if (background_rms_ <= speech_rms_ * kQuietBackgroundRatio) {
+        background_ = Background::kQuiet;
+    } else if (background_rms_ >= speech_rms_) {
+        const auto typical = background_frames_.begin() + background_frames_.size() * 3 / 5;
+        std::nth_element(low + 1, typical, background_frames_.end());
+        if (*typical <= background_rms_ * kSteadyNoiseRatio) {
+            background_ = Background::kSteadyNoise;
+        }
+    }
+}
+
+const WhisperStt::VoiceActivity& WhisperStt::SelectActivity() const {
+    if (background_ == Background::kNormal) return normal_;
+    if (background_ == Background::kSteadyNoise) {
+        // Require a rise over the noise floor. Once confirmed, retain the
+        // wider audio boundaries so quieter words can reach the decoder.
+        return quiet_.confirmed && normal_.confirmed ? normal_ : quiet_;
+    }
+    if (normal_.confirmed && (!quiet_.confirmed || normal_.peak >= kNormalSpeechPeakRms)) {
+        return normal_;
+    }
+    return quiet_;
 }
 
 void WhisperStt::AcceptWaveform(const std::int16_t* pcm, std::size_t n) {
     if (ctx_ == nullptr || final_) return;
 
-    const float speech_rms = std::pow(10.0f, config_.speech_dbfs / 20.0f);
+    const float quiet_rms = speech_rms_ * kQuietRmsRatio;
+    const int quiet_onset_ms = std::max(kFrameMs, config_.min_speech_ms - kQuietOnsetReductionMs);
     for (std::size_t i = 0; i < n; ++i) {
         const float s = static_cast<float>(pcm[i]) / 32768.0f;
         audio_.push_back(s);
-        frame_.push_back(s);
-        if (frame_.size() < static_cast<std::size_t>(kFrame)) continue;
+        frame_energy_ += s * s;
+        if (++frame_samples_ < kFrame) continue;
 
-        float energy = 0.0f;
-        for (const float v : frame_) energy += v * v;
-        const float rms = std::sqrt(energy / kFrame);
-        frame_.clear();
-        elapsed_ms_ += 10;
+        const float rms = std::sqrt(frame_energy_ / kFrame);
+        frame_energy_ = 0.f;
+        frame_samples_ = 0;
+        elapsed_ms_ += kFrameMs;
 
-        const bool in_head = elapsed_ms_ <= config_.ignore_head_ms;
-        if (rms >= speech_rms && !in_head) {
-            if (speech_ms_ == 0) speech_start_ = audio_.size() - kFrame;
-            speech_ms_ += 10;
-            if (speech_ms_ >= config_.min_speech_ms) heard_speech_ = true;
-            last_speech_ = audio_.size();
-        } else if (!heard_speech_) {
-            speech_ms_ = 0;
+        ProfileBackground(rms);
+        if (elapsed_ms_ > config_.ignore_head_ms) {
+            normal_.Update(rms, speech_rms_, audio_.size(), config_.min_speech_ms);
+            if (background_ != Background::kNormal) {
+                const float noise_ratio = quiet_.confirmed ? kTailNoiseRatio : kOnsetNoiseRatio;
+                const float quiet_gate = std::max(quiet_rms, background_rms_ * noise_ratio);
+                quiet_.Update(rms, quiet_gate, audio_.size(), quiet_onset_ms);
+            }
         }
 
-        if (heard_speech_) {
+        const auto& activity = SelectActivity();
+        if (activity.confirmed) {
+            // In steady noise the absolute gate keeps quiet words in the
+            // decode window. Use the noise-relative gate to end the turn.
+            const auto last_voice = background_ == Background::kSteadyNoise
+                ? quiet_.end : activity.end;
             const auto silence_ms = static_cast<int>(
-                (audio_.size() - last_speech_) * 1000 / kSampleRate);
+                (audio_.size() - last_voice) * 1000 / kSampleRate);
             if (silence_ms >= config_.trailing_silence_ms) {
                 Transcribe();
                 return;
@@ -180,7 +274,7 @@ void WhisperStt::AcceptWaveform(const std::int16_t* pcm, std::size_t n) {
 
 void WhisperStt::InputFinished() {
     if (ctx_ == nullptr || final_) return;
-    if (heard_speech_) {
+    if (SelectActivity().confirmed) {
         Transcribe();
     } else {
         text_.clear();
@@ -195,8 +289,9 @@ void WhisperStt::Transcribe() {
     const auto pre  = static_cast<std::size_t>(config_.pre_roll_ms) *
                       kSampleRate / 1000;
     const auto post = static_cast<std::size_t>(kSampleRate / 5);
-    const std::size_t begin = speech_start_ > pre ? speech_start_ - pre : 0;
-    const std::size_t end   = std::min(audio_.size(), last_speech_ + post);
+    const auto& activity = SelectActivity();
+    const std::size_t begin = activity.start > pre ? activity.start - pre : 0;
+    const std::size_t end = std::min(audio_.size(), activity.end + post);
     if (end <= begin) {
         text_.clear();
         return;
@@ -204,13 +299,13 @@ void WhisperStt::Transcribe() {
     constexpr std::size_t kMaxClip =
         static_cast<std::size_t>(kMaxAudioCtx - 64) * kSampleRate / 50;
     const std::size_t clip_begin = (end - begin > kMaxClip) ? end - kMaxClip : begin;
-    std::vector<float> clip(audio_.begin() + static_cast<long>(clip_begin),
-                            audio_.begin() + static_cast<long>(end));
     // Whisper needs at least 1 s of input.
-    if (clip.size() < static_cast<std::size_t>(kSampleRate)) {
-        clip.resize(kSampleRate, 0.0f);
+    const auto clip_samples = std::max(end - clip_begin, static_cast<std::size_t>(kSampleRate));
+    if (clip_samples > end - clip_begin) {
+        audio_.resize(end);
+        audio_.resize(clip_begin + clip_samples, 0.f);
     }
-    const double clip_s = static_cast<double>(clip.size()) / kSampleRate;
+    const double clip_s = static_cast<double>(clip_samples) / kSampleRate;
 
     whisper_full_params p =
         whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
@@ -242,8 +337,8 @@ void WhisperStt::Transcribe() {
     const double init_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - t0).count();
 
-    const int rc = whisper_full_with_state(ctx_, state_, p, clip.data(),
-                                           static_cast<int>(clip.size()));
+    const int rc = whisper_full_with_state(ctx_, state_, p, audio_.data() + clip_begin,
+                                           static_cast<int>(clip_samples));
     std::string text;
     if (rc == 0) {
         const int n = whisper_full_n_segments_from_state(state_);
@@ -253,8 +348,8 @@ void WhisperStt::Transcribe() {
     }
     whisper_free_state(state_);
     state_ = nullptr;
-    clip.clear();
-    clip.shrink_to_fit();
+    audio_.clear();
+    audio_.shrink_to_fit();
     malloc_trim(0);
 
     const double ms = std::chrono::duration<double, std::milli>(
@@ -265,7 +360,7 @@ void WhisperStt::Transcribe() {
         return;
     }
     text = CollapseRepeats(Trim(text));
-    if (IsNonSpeechAnnotation(text)) text.clear();
+    if (IsNonSpeech(text)) text.clear();
     text_ = std::move(text);
 
     LVA_LOGI(kTag, "decoded %.1f s (audio_ctx=%d) in %.0f ms "

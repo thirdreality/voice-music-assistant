@@ -206,7 +206,6 @@ bool Application::InitializeState() {
         lva::tr::SetSystemVolumeSilent(static_cast<int>(*state.preferences.volume * 100.0 + 0.5));
     }
     state.mic_muted.store(state.preferences.is_mic_muted(), std::memory_order_relaxed);
-    state.mic_volume_live.store(state.preferences.mic_volume, std::memory_order_relaxed);
     {
         const double delay_s =
             state.preferences.continue_conversation_delay.value_or(cli.continue_conversation_delay);

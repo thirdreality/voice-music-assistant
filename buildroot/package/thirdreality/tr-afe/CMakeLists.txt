@@ -1,0 +1,25 @@
+cmake_minimum_required(VERSION 3.16)
+project(tr_afe LANGUAGES CXX)
+
+include(GNUInstallDirs)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(WEBRTC_APM REQUIRED IMPORTED_TARGET webrtc-audio-processing-1)
+
+add_library(tr_afe STATIC src/Frontend.cpp src/Beamformer.cpp src/GainControl.cpp)
+target_compile_features(tr_afe PUBLIC cxx_std_17)
+target_compile_options(tr_afe PRIVATE -Wall -Wextra -Wpedantic)
+target_include_directories(tr_afe PUBLIC include)
+target_link_libraries(tr_afe PRIVATE PkgConfig::WEBRTC_APM)
+
+configure_file(tr-afe.pc.in tr-afe.pc @ONLY)
+install(TARGETS tr_afe ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(DIRECTORY include/tr_afe DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/tr-afe.pc DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+
+option(TR_AFE_BUILD_TESTS "Build frontend PCM regression tests" OFF)
+if(TR_AFE_BUILD_TESTS)
+    enable_testing()
+    add_executable(tr_afe_test tests/FrontendTest.cpp)
+    target_link_libraries(tr_afe_test PRIVATE tr_afe)
+    add_test(NAME tr_afe_frontend COMMAND tr_afe_test)
+endif()

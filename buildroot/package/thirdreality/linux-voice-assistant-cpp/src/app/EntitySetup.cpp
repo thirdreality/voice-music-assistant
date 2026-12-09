@@ -55,7 +55,7 @@ void Application::RegisterEntities() {
 
     {
         auto media = std::make_unique<lva::entities::MediaPlayerEntity>(
-            next_key++, state, music_player.get(), announce_player.get(), *webrtc_processor);
+            next_key++, state, music_player.get(), announce_player.get(), webrtc_processor.get());
         media_player_entity = RegisterEntity(state, std::move(media));
     }
 
@@ -140,19 +140,7 @@ void Application::RegisterEntities() {
                         .setter = [this](double v) { state.PersistContinueConversationDelay(v); },
                     }));
 
-    state.entities.push_back(std::make_unique<lva::entities::NumberEntity>(
-        next_key++,
-        lva::entities::NumberEntity::Config{
-            .object_id = "mic_gain",
-            .display_name = "Mic Auto Gain",
-            .icon = "mdi:microphone-plus",
-            .min_value = 0.0,
-            .max_value = 31.0,
-            .step = 1.0,
-            .mode_enum = 0,  // AUTO
-            .getter = [this] { return static_cast<double>(state.preferences.mic_auto_gain); },
-            .setter = [this](double v) { state.PersistMicAutoGain(static_cast<int>(v)); },
-        }));
+    ++next_key;  // Retired mic_gain key. Preserve keys for existing HA entities.
 
     {
         static const std::vector<std::string> kNoiseOptions = {
@@ -182,19 +170,7 @@ void Application::RegisterEntities() {
                         }));
     }
 
-    state.entities.push_back(std::make_unique<lva::entities::NumberEntity>(
-        next_key++,
-        lva::entities::NumberEntity::Config{
-            .object_id = "mic_volume",
-            .display_name = "Mic Volume",
-            .icon = "mdi:microphone-settings",
-            .min_value = 1.0,
-            .max_value = 4000.0,
-            .step = 1.0,
-            .mode_enum = 0,  // AUTO
-            .getter = [this] { return static_cast<double>(state.preferences.mic_volume); },
-            .setter = [this](double v) { state.PersistMicVolume(static_cast<int>(v)); },
-        }));
+    ++next_key;  // Retired mic_volume key.
 
     // Created later if the local backend is in use; the rate entity below
     // applies changes to it.

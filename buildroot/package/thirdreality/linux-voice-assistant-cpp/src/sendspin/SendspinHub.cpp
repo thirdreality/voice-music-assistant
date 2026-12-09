@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cerrno>
@@ -27,7 +28,9 @@
 #include <fstream>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -208,35 +211,37 @@ class FilePersistenceProvider : public SendspinPersistenceProvider {
                      std::strerror(errno));
         }
 
-        if (!load_blob(persistence_keys::OUTPUT_DELAY).has_value()) {
+        std::array<std::uint8_t, sizeof(std::uint16_t)> stored_delay{};
+        if (read_blob(persistence_keys::OUTPUT_DELAY, stored_delay) != stored_delay.size()) {
             const int old_delay = ReadJsonInt(kSendspinConf,
                                               "static_delay_ms");
             if (old_delay >= 0 && old_delay <= 5000) {
                 const auto delay = static_cast<std::uint16_t>(old_delay);
-                if (!save_blob(persistence_keys::OUTPUT_DELAY,
-                               reinterpret_cast<const std::uint8_t*>(&delay),
-                               sizeof(delay))) {
+                if (!write_blob(persistence_keys::OUTPUT_DELAY,
+                                {reinterpret_cast<const std::uint8_t*>(&delay), sizeof(delay)})) {
                     LVA_LOGW(kTag, "output-delay migration failed");
                 }
             }
         }
     }
 
-    std::optional<std::vector<std::uint8_t>> load_blob(
-        const std::string& key) override {
+    std::optional<std::size_t> read_blob(
+        std::string_view key, std::span<std::uint8_t> out) override {
         if (!ValidKey(key)) return std::nullopt;
         std::ifstream in(BlobPath(key), std::ios::binary | std::ios::ate);
         if (!in) return std::nullopt;
-        const auto length = in.tellg();
-        if (length < 0 || length > 4096) return std::nullopt;
-        in.seekg(0);
-        return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(in),
-                                         std::istreambuf_iterator<char>());
+        const std::streamoff length = in.tellg();
+        if (length < 0 || length > 4096 || static_cast<std::size_t>(length) > out.size()) {
+            return std::nullopt;
+        }
+        if (!in.seekg(0) || (length > 0 && !in.read(reinterpret_cast<char*>(out.data()), length))) {
+            return std::nullopt;
+        }
+        return static_cast<std::size_t>(length);
     }
 
-    bool save_blob(const std::string& key, const std::uint8_t* data,
-                   std::size_t len) override {
-        if (!ValidKey(key) || (data == nullptr && len != 0) || len > 4096) {
+    bool write_blob(std::string_view key, std::span<const std::uint8_t> data) override {
+        if (!ValidKey(key) || data.size() > 4096) {
             return false;
         }
         if (::mkdir(kSendspinStateDir, 0700) != 0 && errno != EEXIST) {
@@ -258,8 +263,8 @@ class FilePersistenceProvider : public SendspinPersistenceProvider {
 
         bool ok = true;
         std::size_t written = 0;
-        while (written < len) {
-            const ssize_t n = ::write(fd, data + written, len - written);
+        while (written < data.size()) {
+            const ssize_t n = ::write(fd, data.data() + written, data.size() - written);
             if (n < 0) {
                 if (errno == EINTR) continue;
                 ok = false;
@@ -291,7 +296,7 @@ class FilePersistenceProvider : public SendspinPersistenceProvider {
     }
 
    private:
-    static bool ValidKey(const std::string& key) {
+    static bool ValidKey(std::string_view key) {
         if (key.empty()) return false;
         for (unsigned char c : key) {
             if (!std::isalnum(c) && c != '_') return false;
@@ -299,8 +304,8 @@ class FilePersistenceProvider : public SendspinPersistenceProvider {
         return true;
     }
 
-    static std::string BlobPath(const std::string& key) {
-        return std::string(kSendspinStateDir) + "/" + key;
+    static std::string BlobPath(std::string_view key) {
+        return (std::string(kSendspinStateDir) + "/").append(key);
     }
 };
 
@@ -569,9 +574,9 @@ class LedColorController {
 };
 
 // ---------------------------------------------------------------------------
-// PulseAudio sink. on_audio_write() runs on the sendspin-cpp sync thread;
-// everything else on the main loop. The PA threaded mainloop lock serializes
-// stream open / write / close.
+// PulseAudio sink. on_audio_output() runs on the sendspin-cpp sync thread;
+// it can drain and reopen the sink on an in-place format change. The PA
+// threaded mainloop lock serializes this with stream start/stop on the main loop.
 // ---------------------------------------------------------------------------
 
 class PulseSink {
@@ -624,19 +629,16 @@ class PulseSink {
         announce_ducked_.store(ducked, std::memory_order_relaxed);
     }
 
-    void Open(std::uint32_t sample_rate, std::uint8_t channels) {
+    void Open(const PlayerStreamInfo& info) {
         if (mainloop_ == nullptr) return;
         pa_threaded_mainloop_lock(mainloop_);
         stream_active_ = true;
         next_stream_attempt_us_ = 0;
         consecutive_zero_writes_ = 0;
         last_zero_write_log_us_ = 0;
-        sample_rate_ = sample_rate;
-        channels_ = channels;
-        frame_size_ = static_cast<std::size_t>(channels_) * sizeof(std::int16_t);
-        LVA_DIAG_LOGI(kTag, "PA open requested: %uHz %uch frame=%zu",
-                      sample_rate, channels, frame_size_);
         CloseStreamLocked();
+        sample_rate_ = info.sample_rate;
+        channels_ = info.channels;
         EnsureStreamLocked();
         pa_threaded_mainloop_unlock(mainloop_);
     }
@@ -654,11 +656,11 @@ class PulseSink {
 
     // Sync thread. Returns bytes written (whole frames) and the latency to
     // report with them.
-    std::size_t Write(const std::uint8_t* data, std::size_t length,
-                      std::uint32_t timeout_ms, std::size_t* frame_size,
+    std::size_t Write(std::span<const std::uint8_t> pcm, const AudioFormat& format,
+                      std::uint32_t timeout_ms,
                       pa_usec_t* latency_us, bool* drop_data) {
-        if (drop_data != nullptr) *drop_data = false;
-        if (frame_size != nullptr) *frame_size = frame_size_;
+        *drop_data = false;
+        const auto length = pcm.size();
         if (length == 0) return 0;
         if (mainloop_ == nullptr) {
             if (drop_data != nullptr) *drop_data = true;
@@ -666,6 +668,7 @@ class PulseSink {
         }
         const auto deadline = std::chrono::steady_clock::now() +
                               std::chrono::milliseconds(timeout_ms);
+        const std::size_t frame_size = format.channels * sizeof(std::int16_t);
         do {
             if (shutting_down_.load(std::memory_order_acquire)) {
                 if (drop_data != nullptr) *drop_data = true;
@@ -691,7 +694,7 @@ class PulseSink {
                     static_cast<int>(pa_stream_get_state(stream_));
             }
 #endif
-            if (stream_active_ && EnsureStreamLocked()) {
+            if (stream_active_ && PrepareFormatLocked(format) && EnsureStreamLocked()) {
                 const std::size_t writable = pa_stream_writable_size(stream_);
 #ifdef LVA_DIAG_LOG
                 diag_writable = writable;
@@ -707,10 +710,9 @@ class PulseSink {
                     if (drop_data != nullptr) *drop_data = true;
                 } else {
                     written = std::min(length, writable);
-                    written -= written % frame_size_;
-                    *frame_size = frame_size_;
+                    written -= written % frame_size;
                     if (written > 0) {
-                        write_buffer_.assign(data, data + written);
+                        write_buffer_.assign(pcm.begin(), pcm.begin() + written);
                         ApplyGain(write_buffer_.data(), written);
                         if (pa_stream_write(stream_, write_buffer_.data(),
                                             written, nullptr, 0,
@@ -739,7 +741,7 @@ class PulseSink {
             if (timeout_ms == 0 ||
                 std::chrono::steady_clock::now() >= deadline) {
                 pa_threaded_mainloop_lock(mainloop_);
-                if (stream_active_) {
+                if (stream_active_ && format_drain_ == nullptr) {
                     ++consecutive_zero_writes_;
 #ifdef LVA_DIAG_LOG
                     const std::int64_t now_us = NowUs();
@@ -775,6 +777,40 @@ class PulseSink {
 
    private:
     static constexpr std::int64_t kReconnectBackoffUs = 1000000;
+
+    bool PrepareFormatLocked(const AudioFormat& format) {
+        if (sample_rate_ == format.sample_rate && channels_ == format.channels) {
+            CancelFormatDrainLocked();
+            return true;
+        }
+        if (stream_ != nullptr && pa_stream_get_state(stream_) == PA_STREAM_READY) {
+            // A stream/start can change format without an end/start callback pair. Drain
+            // already-buffered old PCM before opening a stream with the new format.
+            if (format_drain_ == nullptr) {
+                format_drain_ = pa_stream_drain(stream_, nullptr, nullptr);
+                format_drain_deadline_us_ = NowUs() + 2 * kTargetLatencyUs;
+            }
+            if (format_drain_ != nullptr && pa_operation_get_state(format_drain_) == PA_OPERATION_RUNNING) {
+                if (NowUs() < format_drain_deadline_us_) return false;
+                LVA_LOGW(kTag, "PulseAudio format change drain timed out; reopening stream");
+            }
+        }
+        CloseStreamLocked();
+        sample_rate_ = format.sample_rate;
+        channels_ = format.channels;
+        next_stream_attempt_us_ = 0;
+        consecutive_zero_writes_ = 0;
+        return true;
+    }
+
+    void CancelFormatDrainLocked() {
+        if (format_drain_ == nullptr) return;
+        if (pa_operation_get_state(format_drain_) == PA_OPERATION_RUNNING) {
+            pa_operation_cancel(format_drain_);
+        }
+        pa_operation_unref(format_drain_);
+        format_drain_ = nullptr;
+    }
 
     void CreateContextLocked() {
         if (mainloop_ == nullptr || context_ != nullptr) return;
@@ -874,6 +910,7 @@ class PulseSink {
     }
 
     void CloseStreamLocked() {
+        CancelFormatDrainLocked();
         if (stream_ == nullptr) return;
         pa_stream_disconnect(stream_);
         pa_stream_unref(stream_);
@@ -897,6 +934,8 @@ class PulseSink {
     pa_threaded_mainloop* mainloop_ = nullptr;
     pa_context* context_ = nullptr;
     pa_stream* stream_ = nullptr;
+    pa_operation* format_drain_ = nullptr;
+    std::int64_t format_drain_deadline_us_ = 0;
     std::vector<std::uint8_t> write_buffer_;
     std::atomic<bool> shutting_down_{false};
     std::atomic<bool> ducked_{false};
@@ -904,7 +943,6 @@ class PulseSink {
     bool stream_active_ = false;
     std::uint32_t sample_rate_ = 48000;
     std::uint8_t channels_ = 2;
-    std::size_t frame_size_ = 4;
     unsigned consecutive_zero_writes_ = 0;
     std::int64_t last_zero_write_log_us_ = 0;  // LVA_DIAG_LOG throttle
     std::int64_t next_connect_attempt_us_ = 0;
@@ -1038,8 +1076,9 @@ struct SendspinHub::Impl : public PlayerRoleListener,
 
     // Sync thread. Like ESPHome's sendspin media source, audio is held back
     // while this source is not the active one.
-    std::size_t on_audio_write(std::uint8_t* data, std::size_t length,
-                               std::uint32_t timeout_ms) override {
+    std::size_t on_audio_output(std::span<const std::uint8_t> pcm, const AudioFormat& format,
+                                std::uint32_t timeout_ms) override {
+        const auto length = pcm.size();
         if (!active.load(std::memory_order_acquire) || player == nullptr) {
             // This source no longer owns the speaker. Do not keep retrying the same decoded
             // buffer while another media source is active; returning length tells SyncTask that
@@ -1047,11 +1086,11 @@ struct SendspinHub::Impl : public PlayerRoleListener,
             LVA_DIAG(audio_inactive_dropped_bytes.fetch_add(length, std::memory_order_relaxed));
             return length;
         }
-        std::size_t frame_size = 1;
+        // Every advertised format decodes to interleaved S16LE in this build.
+        if (format.bits_per_sample != 16 || format.channels == 0) return length;
         pa_usec_t latency_us = PulseSink::kTargetLatencyUs;
         bool drop_data = false;
-        const std::size_t written =
-            sink.Write(data, length, timeout_ms, &frame_size, &latency_us, &drop_data);
+        const std::size_t written = sink.Write(pcm, format, timeout_ms, &latency_us, &drop_data);
         if (drop_data) {
             // The bytes were intentionally discarded and never reached PulseAudio. Do not report
             // them as played: notify_audio_played() advances the real output timeline and fake
@@ -1063,11 +1102,12 @@ struct SendspinHub::Impl : public PlayerRoleListener,
             return length;
         }
         if (written > 0) {
+            const std::size_t frame_size = format.channels * sizeof(std::int16_t);
             const auto frames = static_cast<std::uint32_t>(written / frame_size);
             LVA_DIAG(audio_written_bytes.fetch_add(written, std::memory_order_relaxed));
             LVA_DIAG(audio_notify_frames.fetch_add(frames, std::memory_order_relaxed));
             player->notify_audio_played(
-                frames, NowUs() + static_cast<std::int64_t>(latency_us));
+                frames, SendspinClient::now_us() + static_cast<std::int64_t>(latency_us));
         }
         return written;
     }
@@ -1075,14 +1115,14 @@ struct SendspinHub::Impl : public PlayerRoleListener,
     void on_stream_start() override {
         LVA_LOGI(kTag, "stream start");
         if (player == nullptr) return;
-        const auto& params = player->get_current_stream_params();
-        if (!params.sample_rate.has_value() || !params.channels.has_value()) {
+        const auto info = player->stream_info();
+        if (!info) {
             LVA_LOGW(kTag, "stream parameters unavailable");
             return;
         }
         stream_open = true;
         reactivate_pending = false;
-        sink.Open(*params.sample_rate, *params.channels);
+        sink.Open(*info);
         SetActive(true);
     }
 
@@ -1124,9 +1164,10 @@ struct SendspinHub::Impl : public PlayerRoleListener,
 
     // --- MetadataRoleListener -----------------------------------------------
 
-    void on_metadata(const ServerMetadataStateObject& m) override {
+    void on_track_metadata(const TrackMetadata& m) override {
         if (!m.artist || !m.title) return;
-        std::string track = *m.artist + " - " + *m.title;
+        std::string track(*m.artist);
+        track.append(" - ").append(*m.title);
         if (track == last_track) return;
         last_track = std::move(track);
         led.ResetColor();
@@ -1156,7 +1197,7 @@ struct SendspinHub::Impl : public PlayerRoleListener,
 
     // --- SendspinClientListener ---------------------------------------------
 
-    void on_group_update(const GroupUpdateObject& group) override {
+    void on_group_state(const GroupState& group) override {
         if (!group.playback_state.has_value()) return;
         group_playing = (*group.playback_state == SendspinPlaybackState::PLAYING);
         LVA_LOGI(kTag, "group playback: %s",
@@ -1224,7 +1265,8 @@ bool SendspinHub::Start() {
         player.set_listener(&d);
         d.player = &player;
 
-        d.client->add_metadata().set_listener(&d);
+        d.client->add_metadata({.album_artist = false, .album = false, .artwork_url = false})
+            .set_listener(&d);
         auto& controller = d.client->add_controller();
         controller.set_listener(&d);
         d.controller = &controller;
@@ -1275,12 +1317,10 @@ void SendspinHub::Loop() {
             d.player == nullptr) {
             return;
         }
-        const auto& params = d.player->get_current_stream_params();
-        if (!params.sample_rate.has_value() || !params.channels.has_value()) {
-            return;
-        }
+        const auto info = d.player->stream_info();
+        if (!info) return;
         LVA_LOGW(kTag, "server kept streaming after leave; resuming");
-        d.sink.Open(*params.sample_rate, *params.channels);
+        d.sink.Open(*info);
         d.SetActive(true);
     }
 }

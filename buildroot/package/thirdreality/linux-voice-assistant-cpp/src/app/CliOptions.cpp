@@ -31,6 +31,13 @@ void PrintUsage(const char* argv0) {
         "                           stream (default: 0)\n"
         "  --capture-ref-channels   Comma-separated 0-based ref channels;\n"
         "                           empty/none disables AEC. (default: 2,3)\n"
+        "  --capture-afe <mode>     legacy|delay-sum|mvdr (default: legacy)\n"
+        "                           Dual-mic modes require ALSA.\n"
+        "  --afe-config <path>     Optional calibration JSON for dual-mic AFE\n"
+        "  --afe-test-capture-dir <new-dir>\n"
+        "                           Save one ALSA QA take (raw, wake, speech, secondary PCM).\n"
+        "  --afe-test-capture-seconds <n>\n"
+        "                           QA take duration, 1-60 seconds (default: 60).\n"
         "  --continue-conversation-delay <s>\n"
         "                           Seconds to wait after TTS finishes before\n"
         "                           opening the mic for a continued\n"
@@ -56,8 +63,8 @@ void PrintUsage(const char* argv0) {
         "  --conversation-agent <id>\n"
         "                           HA conversation agent for the local\n"
         "                           backend (default: HA's default agent)\n"
-        "  --stt-dump-wav <path>    Write each local-STT utterance to a WAV\n"
-        "                           file (mic diagnostics)\n"
+        "  --stt-dump-wav <path>    Save the latest local-STT utterance to a WAV file\n"
+        "  --stt-dump-dir <new-dir> Save each local-STT utterance as a separate WAV and log row\n"
         "  --debug                  Enable debug logging and write it to\n"
         "                           /usr/share/thirdreality/log/lva.log\n"
         "  --help                   Show this help and exit\n",
@@ -67,6 +74,7 @@ void PrintUsage(const char* argv0) {
 }  // namespace
 
 bool ParseCli(int argc, char** argv, CliOptions& out) {
+    enum { kAfeTestCaptureDir = 256, kAfeTestCaptureSeconds, kSttDumpDir };
     static const struct option long_options[] = {
         {"name", required_argument, nullptr, 'n'},
         {"port", required_argument, nullptr, 'p'},
@@ -80,6 +88,10 @@ bool ParseCli(int argc, char** argv, CliOptions& out) {
         {"capture-alsa-device", required_argument, nullptr, 'A'},
         {"capture-mic-channel", required_argument, nullptr, 'M'},
         {"capture-ref-channels", required_argument, nullptr, 'R'},
+        {"capture-afe", required_argument, nullptr, 'F'},
+        {"afe-config", required_argument, nullptr, 'E'},
+        {"afe-test-capture-dir", required_argument, nullptr, kAfeTestCaptureDir},
+        {"afe-test-capture-seconds", required_argument, nullptr, kAfeTestCaptureSeconds},
         {"continue-conversation-delay", required_argument, nullptr, 'C'},
         {"voice-backend", required_argument, nullptr, 'V'},
         {"stt-model", required_argument, nullptr, 'S'},
@@ -89,11 +101,13 @@ bool ParseCli(int argc, char** argv, CliOptions& out) {
         {"tts-data-dir", required_argument, nullptr, 'T'},
         {"conversation-agent", required_argument, nullptr, 'G'},
         {"stt-dump-wav", required_argument, nullptr, 'D'},
+        {"stt-dump-dir", required_argument, nullptr, kSttDumpDir},
         {"debug", no_argument, nullptr, 'd'},
         {"help", no_argument, nullptr, 'h'},
         {nullptr, 0, nullptr, 0},
     };
 
+    bool capture_seconds_set = false;
     int c;
     while ((c = ::getopt_long(argc, argv, "", long_options, nullptr)) != -1) {
         switch (c) {
@@ -135,12 +149,44 @@ bool ParseCli(int argc, char** argv, CliOptions& out) {
             case 'A':
                 out.capture_alsa_device = optarg;
                 break;
-            case 'M':
-                out.capture_mic_channel = std::atoi(optarg);
+            case 'M': {
+                char* end = nullptr;
+                const long value = std::strtol(optarg, &end, 10);
+                if (end == optarg || *end != '\0' || value < 0 || value > 3) {
+                    std::fprintf(stderr, "Invalid --capture-mic-channel: %s\n", optarg);
+                    return false;
+                }
+                out.capture_mic_channel = static_cast<int>(value);
                 break;
+            }
             case 'R':
                 out.capture_ref_channels = optarg;
                 break;
+            case 'F':
+                out.capture_afe = optarg;
+                if (out.capture_afe != "legacy" && out.capture_afe != "delay-sum" &&
+                    out.capture_afe != "mvdr") {
+                    std::fprintf(stderr, "Invalid --capture-afe: %s\n", optarg);
+                    return false;
+                }
+                break;
+            case 'E':
+                out.afe_config = optarg;
+                break;
+            case kAfeTestCaptureDir:
+                out.afe_test_capture_dir = optarg;
+                break;
+            case kAfeTestCaptureSeconds: {
+                char* end = nullptr;
+                const long value = std::strtol(optarg, &end, 10);
+                if (end == optarg || *end != '\0' || value < 1 || value > 60) {
+                    std::fprintf(stderr, "Invalid --afe-test-capture-seconds: %s\n", optarg);
+                    return false;
+                }
+                out.afe_test_capture_seconds = static_cast<unsigned>(value);
+                capture_seconds_set = true;
+                break;
+            }
             case 'V':
                 out.voice_backend = optarg;
                 if (out.voice_backend != "local" && out.voice_backend != "ha") {
@@ -183,6 +229,9 @@ bool ParseCli(int argc, char** argv, CliOptions& out) {
             case 'D':
                 out.stt_dump_wav = optarg;
                 break;
+            case kSttDumpDir:
+                out.stt_dump_dir = optarg;
+                break;
             case 'C': {
                 char* end = nullptr;
                 const double v = std::strtod(optarg, &end);
@@ -212,6 +261,26 @@ bool ParseCli(int argc, char** argv, CliOptions& out) {
                 PrintUsage(argv[0]);
                 return false;
         }
+    }
+    if (out.capture_afe != "legacy" && out.capture_backend != "alsa") {
+        std::fputs("Dual-mic AFE requires --capture-backend alsa\n", stderr);
+        return false;
+    }
+    if (out.capture_afe == "legacy" && !out.afe_config.empty()) {
+        std::fputs("--afe-config requires --capture-afe delay-sum or mvdr\n", stderr);
+        return false;
+    }
+    if (capture_seconds_set && out.afe_test_capture_dir.empty()) {
+        std::fputs("--afe-test-capture-seconds requires --afe-test-capture-dir\n", stderr);
+        return false;
+    }
+    if (!out.afe_test_capture_dir.empty() && out.capture_backend != "alsa") {
+        std::fputs("--afe-test-capture-dir requires --capture-backend alsa\n", stderr);
+        return false;
+    }
+    if (!out.stt_dump_dir.empty() && !out.stt_dump_wav.empty()) {
+        std::fputs("Choose one of --stt-dump-dir and --stt-dump-wav\n", stderr);
+        return false;
     }
     return true;
 }

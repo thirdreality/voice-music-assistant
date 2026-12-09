@@ -1,0 +1,194 @@
+#include "tr_afe/Frontend.h"
+#include "tr_afe/GainControl.h"
+
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <random>
+#include <stdexcept>
+
+namespace {
+using namespace tr_afe;
+
+void Check(bool ok, const char* message) {
+    if (!ok) throw std::runtime_error(message);
+}
+
+double Energy(const PcmFrame& frame) {
+    double energy = 0;
+    for (const auto sample : frame) energy += double(sample) * sample;
+    return energy;
+}
+
+double Correlation(const PcmFrame& a, const PcmFrame& b) {
+    double product = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) product += double(a[i]) * b[i];
+    return product / std::sqrt(Energy(a) * Energy(b));
+}
+
+void TestDelaySumAndReset() {
+    Config config;
+    config.mode = SpatialMode::kDelaySum;
+    config.has_reference = false;
+    Frontend afe(config);
+    Output output;
+    PcmFrame primary{}, secondary{}, silence{};
+    for (unsigned i = 0; i < primary.size(); ++i) {
+        primary[i] = std::lround(4000 * std::sin(0.2 * i));
+        secondary[i] = primary[i];
+    }
+
+    for (int i = 0; i < 8; ++i) Check(afe.Process(primary, secondary, silence, 0, output), "delay-sum frame");
+    Check(output.spatial_active && Correlation(output.wake, output.reference_mic) > 0.99,
+          "identical microphone sum");
+    for (const auto sample : output.speech) Check(std::abs(int(sample)) <= 31130, "output peak limiter");
+
+    for (int i = 0; i < 8; ++i) Check(afe.Process(primary, silence, silence, 0, output), "missing secondary frame");
+    Check(!output.spatial_active && Correlation(output.wake, output.reference_mic) > 0.99,
+          "secondary failure fallback");
+    for (int i = 0; i < 8; ++i) Check(afe.Process(silence, secondary, silence, 0, output), "missing primary frame");
+    Check(!output.spatial_active && Correlation(output.wake, output.reference_mic) > 0.99,
+          "primary failure fallback");
+
+    Check(afe.Reset(), "reset");
+    Check(afe.Process(silence, silence, silence, 0, output), "zero input after reset");
+    Check(output.wake == silence && output.speech == silence, "reset leaked old capture");
+}
+
+void TestMvdrAndPlaybackHold() {
+    Config config;
+    Frontend afe(config);
+    PcmFrame a{}, b{}, render{};
+    Output output;
+    std::minstd_rand rng(147);
+    double a_history = 0, b_history = 0;
+    int spatial_frames = 0;
+
+    for (int frame = 0; frame < 260; ++frame) {
+        for (unsigned i = 0; i < a.size(); ++i) {
+            const double target = frame >= 165 ? (int(rng() % 2801) - 1400) : 0;
+            const double noise = int(rng() % 601) - 300;
+            a[i] = target + noise;
+            b[i] = a_history - b_history;
+            a_history = target;
+            b_history = noise;
+        }
+        Check(afe.Process(a, b, render, {}, output), "MVDR frame");
+        spatial_frames += output.spatial_active;
+    }
+    Check(spatial_frames > 10 && output.spatial_active, "MVDR did not learn the synthetic target");
+    Check(output.wake != output.reference_mic, "MVDR did not use the second microphone");
+
+    for (int frame = 0; frame < 320; ++frame) {
+        for (unsigned i = 0; i < a.size(); ++i) render[i] = int(rng() % 2201) - 1100;
+        Check(afe.Process(a, b, render, {}, output), "duplex AEC frame");
+        Check(output.playback_active && output.spatial_active, "playback changed the beamformer selection");
+    }
+    render.fill(0);
+    for (int frame = 1; frame <= 31; ++frame) {
+        Check(afe.Process(a, b, render, {}, output), "playback hold frame");
+        Check(output.playback_active == (frame <= 30), "playback hold length");
+    }
+    Check(afe.Reset(), "AEC reset");
+    Check(afe.Process(render, render, render, {}, output), "AEC frame after reset");
+    Check(!output.playback_active && output.wake == render, "AEC reset leaked old capture");
+}
+
+void TestAecDryAlignment() {
+    Config config;
+    config.mode = SpatialMode::kDelaySum;
+    Frontend afe(config);
+    Output output;
+    PcmFrame mic{}, silence{};
+    mic[0] = 4000;
+    Check(afe.Process(mic, mic, silence, {}, output), "impulse frame");
+    for (int i = 0; i < 2; ++i) {
+        Check(output.wake == silence && output.speech == silence, "unexpected impulse delay");
+        Check(afe.Process(silence, silence, silence, {}, output), "silence after impulse");
+    }
+    constexpr int delay = 128;
+    for (int i = 0; i < delay; ++i) {
+        Check(output.wake[i] == 0 && output.speech[i] == 0, "dry and wet are misaligned");
+    }
+    Check(output.wake[delay] > 0 && output.speech[delay] > 0, "AEC framing changed the alignment");
+}
+
+void TestEchoRejection() {
+    Config config;
+    config.mode = SpatialMode::kDelaySum;
+    Frontend afe(config);
+    Output output;
+    std::minstd_rand rng(39);
+    std::array<std::int16_t, 45> acoustic_path{};
+    std::size_t pos = 0;
+    double input_energy = 0, output_energy = 0;
+    PcmFrame mic{}, render{};
+    for (int frame = 0; frame < 700; ++frame) {
+        for (unsigned i = 0; i < render.size(); ++i) {
+            render[i] = int(rng() % 16001) - 8000;
+            mic[i] = acoustic_path[pos] / 3;
+            acoustic_path[pos] = render[i];
+            pos = (pos + 1) % acoustic_path.size();
+        }
+        Check(afe.Process(mic, mic, render, {}, output), "echo-only AEC frame");
+        if (frame >= 500) {
+            input_energy += Energy(mic);
+            output_energy += Energy(output.wake);
+        }
+    }
+    Check(output_energy < 0.1 * input_energy, "AEC did not reject correlated speaker echo");
+    std::cout << "synthetic echo reduction: " << 10.0 * std::log10(input_energy / output_energy) << " dB\n";
+}
+
+PcmFrame Tone(int amplitude) {
+    PcmFrame frame;
+    for (std::size_t i = 0; i < frame.size(); ++i) {
+        frame[i] = std::lround(amplitude * std::sin(0.157079633 * i));
+    }
+    return frame;
+}
+
+void TestAutomaticGain() {
+    GainControl gain(GainControl::Target::kSpeech);
+    const auto process = [&](int amplitude, int frames, bool playback = false) {
+        PcmFrame frame;
+        for (int i = 0; i < frames; ++i) {
+            frame = Tone(amplitude);
+            gain.Process(frame.data(), frame.size(), playback);
+        }
+        return std::sqrt(Energy(frame) / frame.size());
+    };
+
+    process(0, 40);
+    const double quiet = process(24, 18);
+    const double near = process(4000, 18);
+    Check(quiet > 650 && quiet < 1000 && near > 650 && near < 1000,
+          "soft and close speech should both approach the speech target");
+    Check(process(100, 150) < 34, "steady noise exceeded the -60 dBFS idle ceiling");
+
+    gain.Reset();
+    process(0, 120);
+    const double before = process(12, 1, true);
+    PcmFrame transient{};
+    transient[0] = 28000;
+    gain.Process(transient.data(), transient.size(), true);
+    Check(transient[0] > 30000 && transient[0] <= 31130, "PCM peak limiter");
+    const double after = process(12, 15, true);
+    Check(after > 0.9 * before && after <= 1.01 * before, "playback transient changed the idle gain");
+}
+
+}  // namespace
+
+int main() {
+    try {
+        TestDelaySumAndReset();
+        TestMvdrAndPlaybackHold();
+        TestAecDryAlignment();
+        TestEchoRejection();
+        TestAutomaticGain();
+        return EXIT_SUCCESS;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return EXIT_FAILURE;
+    }
+}

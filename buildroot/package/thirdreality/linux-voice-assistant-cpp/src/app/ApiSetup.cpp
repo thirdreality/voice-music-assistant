@@ -53,6 +53,10 @@ bool Application::StartApi() {
     }
 
     if (!audio_capture->Start()) {
+        if (!cli.afe_test_capture_dir.empty()) {
+            LVA_LOGE(kTag, "AFE QA take could not start");
+            return false;
+        }
         LVA_LOGW(kTag,
                  "audio capture failed to start; mic-using "
                  "features (wake word) will be unavailable");

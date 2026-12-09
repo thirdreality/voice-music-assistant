@@ -362,6 +362,9 @@ void Satellite::StartPipeline(const std::string& wake_word_phrase,
     }
 
     if (announce_player_ != nullptr) {
+        if (LocalVoiceEnabled() && local_.stt->Ready()) {
+            local_.stt->PrepareUtterance();
+        }
         const std::string phrase_copy = wake_word_phrase;
         wake_sound_pending_ = true;
         const bool started = announce_player_->Play(kWakeupSoundPath, [this, phrase_copy, local_voice](bool ok) {
@@ -372,7 +375,7 @@ void Satellite::StartPipeline(const std::string& wake_word_phrase,
             if (!ok) LVA_LOGW(kTag, "wake sound failed; continuing voice without chime");
             // HA capture is already streaming. Local STT has its own input
             // queue and retains its existing chime-before-listening behavior.
-            if (local_voice) OpenStreamToHa(phrase_copy);
+            if (local_voice) OpenStreamToHa(phrase_copy, ok);
         });
         if (!started) {
             LVA_LOGW(kTag, "wake sound failed; continuing voice without chime");
@@ -384,13 +387,13 @@ void Satellite::StartPipeline(const std::string& wake_word_phrase,
     }
 }
 
-void Satellite::OpenStreamToHa(const std::string& wake_word_phrase) {
+void Satellite::OpenStreamToHa(const std::string& wake_word_phrase, bool chime_played) {
     if (!pipeline_active_) {
         LVA_LOGD(kTag, "OpenStreamToHa: pipeline no longer active; skip");
         return;
     }
     if (LocalVoiceEnabled()) {
-        BeginLocalListening();
+        BeginLocalListening(chime_played);
         return;
     }
     if (!state_.broadcast || !state_.has_voice_client ||
@@ -402,6 +405,9 @@ void Satellite::OpenStreamToHa(const std::string& wake_word_phrase) {
     ::VoiceAssistantRequest req;
     req.set_start(true);
     req.set_wake_word_phrase(wake_word_phrase);
+    // HA multiplies the streamed audio by audio_settings.volume_multiplier.
+    // An absent field decodes as 0.0 and silences the whole utterance.
+    req.mutable_audio_settings()->set_volume_multiplier(1.0f);
     if (!state_.broadcast(lva::proto::kIdVoiceAssistantRequest, req)) {
         LVA_LOGW(kTag, "HA voice pipeline request was not delivered");
         ResetHaPipeline("HA voice request not delivered");
@@ -486,6 +492,7 @@ void Satellite::BeginListening() {
     }
     ::VoiceAssistantRequest req;
     req.set_start(true);
+    req.mutable_audio_settings()->set_volume_multiplier(1.0f);
     if (!active_wake_phrase_.empty()) {
         req.set_wake_word_phrase(active_wake_phrase_);
     }
@@ -786,7 +793,10 @@ void Satellite::OnVoiceEvent(
             DisarmHaWatchdog();
             pipeline_active_       = false;
             continue_conversation_ = false;
-            wake_sound_pending_    = false;
+            if (wake_sound_pending_.exchange(false, std::memory_order_acq_rel) &&
+                LocalVoiceEnabled()) {
+                local_.stt->Cancel();
+            }
             Unduck();
             if (run_taken_by_other) {
                 lva::tr::Show(lva::tr::LedState::Idle);
@@ -1045,7 +1055,7 @@ void Satellite::OnMicMuted() {
     pending_stop_.store(false, std::memory_order_release);
     StopAudioStreaming();
     continue_conversation_ = false;
-    if (was_local_listening && local_.stt) {
+    if ((was_waking || was_local_listening) && local_.stt) {
         local_.stt->Cancel();
         local_phase_ = LocalPhase::kIdle;
     }
@@ -1085,7 +1095,7 @@ void Satellite::StopLocalVoice() {
     local_ = {};
 }
 
-void Satellite::BeginLocalListening() {
+void Satellite::BeginLocalListening(bool include_wake_audio) {
     if (!local_.stt->Ready()) {
         LVA_LOGW(kTag, "local STT not ready yet");
         SpeakLocal(kLocalSttUnavailable);
@@ -1093,7 +1103,7 @@ void Satellite::BeginLocalListening() {
     }
     LVA_LOGI(kTag, "local STT listening");
     lva::tr::Show(lva::tr::LedState::Listening);
-    local_.stt->BeginUtterance();
+    local_.stt->BeginUtterance(include_wake_audio);
     local_phase_ = LocalPhase::kListening;
 }
 

@@ -15,7 +15,7 @@ diff -rN -U0 base/webrtc/modules/audio_processing/aec3/echo_remover.cc desired/w
 +  // Preserve the capture block before AEC3 output substitution so confirmed
 +  // near-end speech can pass without nonlinear suppression.
 +  std::vector<std::array<float, kBlockSize>> capture_input;
-+  if (y->size() == 1) {
++  if (y->size() == 1 && num_capture_channels_ == 1) {
 +    capture_input.resize(num_capture_channels_);
 +    for (size_t ch = 0; ch < num_capture_channels_; ++ch) {
 +      std::copy((*y)[0][ch].begin(), (*y)[0][ch].end(),
@@ -31,7 +31,7 @@ diff -rN -U0 base/webrtc/modules/audio_processing/aec3/echo_remover.cc desired/w
 +  // Keep AEC3 adaptation and state estimation active, but select the output
 +  // best suited to wake-word capture at 16 kHz: preserve confirmed near-end
 +  // speech, otherwise use the adaptive linear echo-cancelled signal.
-+  if (y->size() == 1) {
++  if (y->size() == 1 && num_capture_channels_ == 1) {
 +    if (nearend_state &&
 +        capture_input.size() == num_capture_channels_) {
 +      for (size_t ch = 0; ch < num_capture_channels_; ++ch) {

@@ -183,17 +183,10 @@ void PopulateFromJson(Preferences& out,
     }
 
     out.thinking_sound        = CoerceInt(obj.value("thinking_sound", 0), 0) ? 1 : 0;
-    out.mic_gain              = CoerceInt(obj.value("mic_gain", 30), 30);
     out.mic_mute              = CoerceInt(obj.value("mic_mute", 1), 1) == 0 ? 0 : 1;
-    auto load_mic_setting = [&](const char* key, int fallback) {
-        const auto it = obj.find(key);
-        return it == obj.end() ? fallback : CoerceInt(*it, fallback);
-    };
-    out.mic_auto_gain = load_mic_setting("mic_auto_gain", out.mic_auto_gain);
-    out.mic_noise_suppression =
-        load_mic_setting("mic_noise_suppression", out.mic_noise_suppression);
-    out.mic_volume = std::clamp(
-        load_mic_setting("mic_volume", out.mic_volume), 1, 4000);
+    if (const auto it = obj.find("mic_noise_suppression"); it != obj.end()) {
+        out.mic_noise_suppression = CoerceInt(*it, out.mic_noise_suppression);
+    }
 
     auto load_optional_double = [&](const char* key) -> std::optional<double> {
         if (auto it = obj.find(key);
@@ -240,7 +233,6 @@ void ApplyToJson(const Preferences& prefs, nlohmann::json& obj) {
     if (prefs.format() == Preferences::Format::kSound) {
         const double v = prefs.volume.has_value() ? *prefs.volume : 1.0;
         obj["volume"] = static_cast<int>(std::lround(Clamp01(v) * 100.0));
-        obj["mic_gain"] = prefs.mic_gain;
         obj["mic_mute"] = prefs.is_mic_muted() ? 0 : 1;
     } else {
         if (prefs.volume.has_value()) {
@@ -250,9 +242,7 @@ void ApplyToJson(const Preferences& prefs, nlohmann::json& obj) {
         }
     }
 
-    obj["mic_auto_gain"]         = prefs.mic_auto_gain;
     obj["mic_noise_suppression"] = prefs.mic_noise_suppression;
-    obj["mic_volume"]            = prefs.mic_volume;
 
     auto store_optional_double = [&](const char* key,
                                      const std::optional<double>& v) {
@@ -340,14 +330,8 @@ Preferences Preferences::LoadFromFile(const std::filesystem::path& storage_path,
 
     Preferences p;
     PopulateFromJson(p, obj, storage_path);
-    p.mic_defaults_applied_ = false;
-    for (const auto* key : {"mic_auto_gain", "mic_noise_suppression", "mic_volume"}) {
-        const auto it = obj.find(key);
-        if (it == obj.end() || it->is_null()) {
-            p.mic_defaults_applied_ = true;
-            break;
-        }
-    }
+    const auto mic_noise = obj.find("mic_noise_suppression");
+    p.mic_noise_default_applied_ = mic_noise == obj.end() || mic_noise->is_null();
     p.raw_data_text_ = std::move(text);
     if (loaded) *loaded = true;
     // Status-query callers include the periodic watcher; successful polling
@@ -369,8 +353,7 @@ bool Preferences::SaveFields(const std::filesystem::path& storage_path,
 }
 
 std::set<std::string> Preferences::AllFields() {
-    return {"active_wake_words", "volume", "thinking_sound", "mic_gain", "mic_mute",
-            "mic_auto_gain", "mic_noise_suppression", "mic_volume",
+    return {"active_wake_words", "volume", "thinking_sound", "mic_mute", "mic_noise_suppression",
             "wake_word_1_sensitivity", "wake_word_2_sensitivity", "stop_word_sensitivity",
             "continue_conversation_delay", "voice_backend", "tts_rate", "sendspin_enabled"};
 }
@@ -383,11 +366,8 @@ std::set<std::string> Preferences::ChangedFields(const Preferences& previous) co
     changed("active_wake_words", active_wake_words, previous.active_wake_words);
     changed("volume", volume, previous.volume);
     changed("thinking_sound", thinking_sound, previous.thinking_sound);
-    changed("mic_gain", mic_gain, previous.mic_gain);
     changed("mic_mute", mic_mute, previous.mic_mute);
-    changed("mic_auto_gain", mic_auto_gain, previous.mic_auto_gain);
     changed("mic_noise_suppression", mic_noise_suppression, previous.mic_noise_suppression);
-    changed("mic_volume", mic_volume, previous.mic_volume);
     changed("wake_word_1_sensitivity", wake_word_1_sensitivity, previous.wake_word_1_sensitivity);
     changed("wake_word_2_sensitivity", wake_word_2_sensitivity, previous.wake_word_2_sensitivity);
     changed("stop_word_sensitivity", stop_word_sensitivity, previous.stop_word_sensitivity);

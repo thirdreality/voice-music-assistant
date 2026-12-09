@@ -7,22 +7,30 @@
 #include <memory>
 #include <mutex>
 
+#include <api/array_view.h>
+#include <tr_afe/GainControl.h>
+
 namespace webrtc { class AudioProcessing; class StreamConfig; }
 
 namespace lva::audio {
 
 class WebRtcProcessor {
    public:
-    static constexpr int kSampleRate     = 16'000;
-    static constexpr int kFrameSamples   = 160;   // 10 ms @ 16 kHz
+    struct CaptureResult {
+        bool apm_ok = false;
+        bool playback_active = false;
+        bool linear_valid = false;
+        float wake_gain = 1.f;
+        float speech_gain = 1.f;
+    };
 
-    WebRtcProcessor(int agc_level, int ns_level, bool aec_enabled);
+    WebRtcProcessor(int ns_level, bool aec_enabled);
     ~WebRtcProcessor();
 
     WebRtcProcessor(const WebRtcProcessor&)            = delete;
     WebRtcProcessor& operator=(const WebRtcProcessor&) = delete;
 
-    void SetLevels(int agc_level, int ns_level);
+    void SetNoiseLevel(int ns_level);
 
     // AEC must run only during playback: otherwise the loopback ref is
     // just crosstalk and AEC3 gates near-end speech as echo. Main thread.
@@ -30,11 +38,15 @@ class WebRtcProcessor {
 
     // Sendspin playback; either source keeps AEC on.
     void SetExternalFarEndActive(bool active);
-
-    bool Process(std::int16_t* buf, std::size_t n);
-
-    // False when AEC is inactive.
-    bool GetLinearAecOutput(std::int16_t* buf, std::size_t n);
+    // Capture thread. The wake tap precedes Sendspin residual suppression.
+    // render_hold approximates the playback state between nonzero reference
+    // frames during offline replay. It restrains gain without enabling AEC.
+    CaptureResult ProcessCapture(rtc::ArrayView<std::int16_t> mic,
+                                 rtc::ArrayView<std::int16_t> wake,
+                                 rtc::ArrayView<const std::int16_t> render = {},
+                                 rtc::ArrayView<std::int16_t> linear = {},
+                                 bool render_hold = false);
+    void ResetCaptureGain() noexcept;
 
     // steady_clock ns until which the shadow detector is suppressed while
     // AEC3 converges after turning on. 0 = no guard.
@@ -42,44 +54,35 @@ class WebRtcProcessor {
         return linear_guard_until_ns_.load(std::memory_order_relaxed);
     }
 
-    bool ProcessReverse(std::int16_t* buf, std::size_t n);
-
-    // Removes the Sendspin component still correlated with the ref after
-    // AEC. Only active during external playback.
-    void SuppressSendspinResidual(std::int16_t* mic,
-                                  const std::int16_t* ref,
-                                  std::size_t n);
-
     // Call after an xrun, when mic and ref are misaligned.
     void ResetEcho();
 
-    int  agc_level()   const { return agc_level_; }
-    int  ns_level()    const { return ns_level_; }
-    bool aec_enabled() const { return aec_enabled_; }
-
    private:
-    // Caller must hold apm_mutex_.
-    void RebuildLocked();
-    // Caller must hold apm_mutex_.
-    void ApplyConfigLocked(bool echo_on);
-    // Caller must hold apm_mutex_.
-    void ReconcileGateLocked();
+    void SetPlaybackSource(unsigned source, bool active) noexcept;
 
-    // Capture thread vs. SetLevels() on the main thread.
+    // The following methods run with the APM lock held.
+    void RebuildLocked();
+    void ApplyConfigLocked(bool echo_on);
+    void ReconcileGateLocked(bool playback_active);
+    bool ProcessApmLocked(rtc::ArrayView<std::int16_t> mic, rtc::ArrayView<const std::int16_t> render);
+    bool ReadLinearOutputLocked(rtc::ArrayView<std::int16_t> linear);
+
+    // Capture thread vs. SetNoiseLevel() on the main thread.
     std::mutex apm_mutex_;
 
-    int  agc_level_   = 0;
     int  ns_level_    = 0;
     bool aec_enabled_ = false;
 
     // Desired (main thread) vs. applied (capture thread) echo state.
-    std::atomic<bool> far_end_active_{false};
-    std::atomic<bool> external_far_end_active_{false};
-    bool              echo_on_applied_ = false;
+    std::atomic<unsigned> playback_sources_{0};
+    bool echo_on_applied_ = false;
+
+    tr_afe::GainControl wake_gain_{tr_afe::GainControl::Target::kWake};
+    tr_afe::GainControl speech_gain_{tr_afe::GainControl::Target::kSpeech};
 
     std::atomic<std::int64_t> linear_guard_until_ns_{0};
 
-    void* apm_ = nullptr;
+    webrtc::AudioProcessing* apm_ = nullptr;
     // Owns one reference on apm_ (taken in RebuildLocked()).
     // rebuild_count_ and last_reset_ feed the LVA_DIAG_LOG reset log only.
     unsigned rebuild_count_ = 0;

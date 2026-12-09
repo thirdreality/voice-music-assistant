@@ -13,15 +13,10 @@ Kernels without IPv6 are detected by probing an AF_INET6 socket up front and fal
 back to IPv4 only. The connection callback is therefore registered on a single
 server instance instead of being lost on a listen() retry.
 ---
- src/host/ws_server.cpp                        | 21 +++++++++++++++++--
- .../ixwebsocket/IXSocketServer.cpp            | 16 ++++++++++++++
- 2 files changed, 35 insertions(+), 2 deletions(-)
-
 diff --git a/src/host/ws_server.cpp b/src/host/ws_server.cpp
-index 7acef5f..94e904e 100644
 --- a/src/host/ws_server.cpp
 +++ b/src/host/ws_server.cpp
-@@ -24,6 +24,9 @@
+@@ -25,6 +25,9 @@
  #include <ixwebsocket/IXWebSocketMessage.h>
  #include <ixwebsocket/IXWebSocketMessageType.h>
  
@@ -31,7 +26,7 @@ index 7acef5f..94e904e 100644
  #include <atomic>
  #include <cstddef>
  #include <utility>
-@@ -57,9 +60,23 @@ bool SendspinWsServer::start(SendspinClient* client, bool /*task_stack_in_psram*
+@@ -66,9 +69,23 @@
      // Create IXWebSocket server on the configured port. max_connections_ is enforced here (IX
      // closes surplus sockets at accept), so the configured budget is real on host, matching the
      // ESP build's httpd max_open_sockets.
@@ -58,10 +53,9 @@ index 7acef5f..94e904e 100644
      this->server_->setOnConnectionCallback(
          [this](const std::weak_ptr<ix::WebSocket>& weak_ws,
 diff --git a/third_party/ixwebsocket/ixwebsocket/IXSocketServer.cpp b/third_party/ixwebsocket/ixwebsocket/IXSocketServer.cpp
-index bf9d20a..c32f9af 100644
 --- a/third_party/ixwebsocket/ixwebsocket/IXSocketServer.cpp
 +++ b/third_party/ixwebsocket/ixwebsocket/IXSocketServer.cpp
-@@ -150,6 +150,22 @@ namespace ix
+@@ -150,6 +150,22 @@
                  return std::make_pair(false, ss.str());
              }
  
@@ -84,6 +78,3 @@ index bf9d20a..c32f9af 100644
              // Bind the socket to the server address.
              if (bind(_serverFd, (struct sockaddr*) &server, sizeof(server)) < 0)
              {
--- 
-2.40.1
-

@@ -13,14 +13,12 @@ if [ ! -s "$SOUND_CONF" ] || ! jq empty "$SOUND_CONF" 2>/dev/null; then
     cat > "$SOUND_CONF" <<EOF
 {
     "volume": 50,
-    "mic_gain": 30,
     "mic_mute": 1
 }
 EOF
 fi
 
 VOL=$(jq -r '.volume // 50' "$SOUND_CONF")
-MIC_GAIN=$(jq -r '.mic_gain // 30' "$SOUND_CONF")
 MIC_MUTE=$(jq -r '.mic_mute // 1' "$SOUND_CONF")
 
 if [ ! -f "$DEVICE_CONF" ] || [ ! -s "$DEVICE_CONF" ] || ! jq empty "$DEVICE_CONF" 2>/dev/null; then
@@ -60,8 +58,10 @@ if [ "$CURRENT_MAC" != "$MAC_ADDRESS" ] || [ "$CURRENT_NAME" != "$DEVICE_NAME" ]
 fi
 
 # head -c 38400 /dev/zero | aplay -D softvol -t raw -f S32_LE -c2 -r48000 > /dev/null 2>&1
-# set mic gain
-amixer cset numid=7 "$MIC_GAIN"% > /dev/null 2>&1
+# Set the board capture reference level. AFE owns dynamic microphone gain.
+if ! amixer cset name='PDM Gain' 30% > /dev/null 2>&1; then
+    echo "Warning: failed to set the PDM capture reference level"
+fi
 # set volume
 VOLUME_READY=0
 for attempt in 1 2 3 4 5 6 7 8 9 10; do

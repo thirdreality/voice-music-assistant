@@ -13,8 +13,9 @@ aarch64, Buildroot).
   conversation. STT/TTS run in HA by default or on the device (see
   "Local voice backend")
 - MicroWakeWord and OpenWakeWord (TFLite C runtime, dlopen)
-- WebRTC AGC, noise suppression and AEC on the ALSA capture path (mic +
-  hardware loopback reference channels); PulseAudio capture as fallback
+- Automatic microphone gain and peak limiting for wake words and speech.
+  WebRTC noise suppression and ALSA echo cancellation with hardware loopback.
+  PulseAudio capture is available as a fallback.
 - One HA media player for mpv (HA media, TTS, announcements) and
   Sendspin (Music Assistant), see "Sendspin"
 - ThirdReality hardware: LED ring (D-Bus), mic mute GPIO, system volume
@@ -36,7 +37,7 @@ aarch64, Buildroot).
 | Wake Word 1 / 2 Sensitivity | `wake_word_1_sensitivity`, `wake_word_2_sensitivity` |
 | Stop Word Sensitivity | `stop_word_sensitivity` |
 | Continue Conversation Delay | `continue_conversation_delay` |
-| Mic Auto Gain / Mic Noise Suppression / Mic Volume | `mic_gain`, `mic_noise`, `mic_volume` |
+| Mic Noise Suppression | `mic_noise` |
 | Speech Processing | `speech_processing` |
 | Speech Rate (Local TTS) | `speech_rate` |
 | Sendspin | `sendspin` |
@@ -284,7 +285,7 @@ Selected in HA with the "Speech Processing" select (`Home Assistant` /
 wake -> LocalStt (whisper.cpp) -> HA conversation.process -> LocalTts (SanoTts) -> mpv
 ```
 
-- Input is the post-APM, post-mic-gain capture tap.
+- Input is the AFE speech stream with automatic level control.
 - ~16 MB anonymous memory between turns, ~85 MB peak during an STT
   decode; TTS adds ~13 MB while synthesizing. TTS takes about as long as
   the reply it speaks (RTF ~1.0 on 2 threads).

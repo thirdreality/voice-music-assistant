@@ -21,7 +21,7 @@ class MediaPlayerEntity final : public Entity {
                       lva::state::ServerState& state,
                       lva::audio::IAudioPlayer* player,
                       lva::audio::IAudioPlayer* announce_player,
-                      lva::audio::WebRtcProcessor& processor);
+                      lva::audio::WebRtcProcessor* processor);
 
     void OnListEntities(const ResponseSink& sink) override;
     void OnSubscribeStates(const ResponseSink& sink) override;

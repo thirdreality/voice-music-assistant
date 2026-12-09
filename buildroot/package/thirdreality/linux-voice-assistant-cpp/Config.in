@@ -11,6 +11,7 @@ config BR2_PACKAGE_LINUX_VOICE_ASSISTANT_CPP
 	select BR2_PACKAGE_PULSEAUDIO  # default audio output for libmpv
 	select BR2_PACKAGE_TR_VOLUME
 	select BR2_PACKAGE_WEBRTC_AUDIO_PROCESSING  # AGC + NS for the mic
+	select BR2_PACKAGE_TR_AFE
 	select BR2_PACKAGE_SENDSPIN_CPP  # in-process Sendspin player
 	select BR2_PACKAGE_AVAHI
 	select BR2_PACKAGE_AVAHI_DAEMON  # advertises _sendspin._tcp

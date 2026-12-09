@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -25,8 +27,9 @@ class WhisperStt final : public ISpeechToText {
         int   min_speech_ms        = 150;
         int   trailing_silence_ms  = 800;
         int   no_speech_timeout_ms = 5000;
-        int   pre_roll_ms          = 300;
-        // The wake chime tail is ~-20 dBFS here and must not start speech.
+        // Keep audio from the VAD guard and the soft sounds before detection.
+        int   pre_roll_ms          = 900;
+        // The wake chime tail must not start speech detection.
         int   ignore_head_ms       = 600;
     };
 
@@ -42,20 +45,38 @@ class WhisperStt final : public ISpeechToText {
     void Reset() override;
 
    private:
+    enum class Background { kNormal, kQuiet, kSteadyNoise };
+
+    struct VoiceActivity {
+        void Update(float level, float threshold, std::size_t frame_end, int onset_ms);
+
+        std::size_t start = 0;
+        std::size_t end = 0;
+        int onset_duration_ms = 0;
+        float peak = 0.0f;
+        bool confirmed = false;
+    };
+
+    void ProfileBackground(float rms);
+    const VoiceActivity& SelectActivity() const;
     void Transcribe();
 
     Config           config_;
+    const float      speech_rms_;
     whisper_context* ctx_   = nullptr;
     whisper_state*   state_ = nullptr;
 
     std::vector<float> audio_;
-    std::vector<float> frame_;
-    std::size_t speech_start_  = 0;
-    std::size_t last_speech_   = 0;
-    int         speech_ms_     = 0;
-    int         elapsed_ms_    = 0;
-    bool        heard_speech_  = false;
-    bool        final_         = false;
+    float frame_energy_ = 0.f;
+    int frame_samples_ = 0;
+    std::array<float, 60> background_frames_{};  // One RMS value per 10 ms.
+    std::size_t background_count_ = 0;
+    float background_rms_ = 0.0f;
+    Background background_ = Background::kNormal;
+    VoiceActivity normal_;
+    VoiceActivity quiet_;
+    int elapsed_ms_ = 0;
+    bool final_ = false;
     std::string text_;
 };
 

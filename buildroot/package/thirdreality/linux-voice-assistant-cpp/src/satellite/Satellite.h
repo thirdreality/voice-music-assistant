@@ -77,7 +77,7 @@ class Satellite {
     void StartPipeline(const std::string& wake_word_phrase,
                        std::size_t capture_position,
                        std::chrono::steady_clock::time_point detected_at);
-    void OpenStreamToHa(const std::string& wake_word_phrase);
+    void OpenStreamToHa(const std::string& wake_word_phrase, bool chime_played = false);
     std::string WakeWordPhraseFor(const std::string& model_id) const;
     void StopAudioStreaming();
     // Open the mic and ask HA to start listening (continued conversation).
@@ -96,7 +96,7 @@ class Satellite {
 
     // Local voice backend; main thread only.
     bool LocalVoiceEnabled() const { return local_.stt != nullptr; }
-    void BeginLocalListening();
+    void BeginLocalListening(bool include_wake_audio = false);
     void PollLocalVoice();
     void SendConversationRequest(const std::string& text);
     void OnActionResponse(std::uint32_t call_id, bool success,

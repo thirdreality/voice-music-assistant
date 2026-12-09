@@ -108,35 +108,13 @@ void ServerState::PersistStopWordSensitivity(double value) {
     }
 }
 
-void ServerState::PersistMicAutoGain(int value) {
-    const int clamped = std::clamp(value, 0, 31);
-    if (preferences.mic_auto_gain == clamped) return;
-    preferences.mic_auto_gain = clamped;
-    if (effects_.mic_levels_changed)
-        effects_.mic_levels_changed(clamped, preferences.mic_noise_suppression);
-    if (!SavePreferences()) {
-        LVA_LOGW(kTag, "PersistMicAutoGain(%d): save failed", clamped);
-    }
-}
-
 void ServerState::PersistMicNoiseSuppression(int value) {
     const int clamped = std::clamp(value, 0, 4);
     if (preferences.mic_noise_suppression == clamped) return;
     preferences.mic_noise_suppression = clamped;
-    if (effects_.mic_levels_changed)
-        effects_.mic_levels_changed(preferences.mic_auto_gain, clamped);
+    if (effects_.mic_noise_changed) effects_.mic_noise_changed(clamped);
     if (!SavePreferences()) {
         LVA_LOGW(kTag, "PersistMicNoiseSuppression(%d): save failed", clamped);
-    }
-}
-
-void ServerState::PersistMicVolume(int value) {
-    const int clamped = std::clamp(value, 1, 4000);
-    if (preferences.mic_volume == clamped) return;
-    preferences.mic_volume = clamped;
-    mic_volume_live.store(clamped, std::memory_order_relaxed);
-    if (!SavePreferences()) {
-        LVA_LOGW(kTag, "PersistMicVolume(%d): save failed", clamped);
     }
 }
 
