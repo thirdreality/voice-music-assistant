@@ -1,0 +1,18 @@
+--- a/homeassistant/components/esphome/select.py
++++ b/homeassistant/components/esphome/select.py
+@@ -226,7 +226,12 @@
++        # A reconnect can restore a word that is no longer active on the device.
++        # Select the sole active word in the same refresh, unless another slot owns it.
+         if (
+-            (self._wake_word_index == 0)
+-            and (len(config.active_wake_words) == 1)
+-            and (option in (None, NO_WAKE_WORD))
++            self._wake_word_index == 0
++            and len(config.active_wake_words) == 1
++            and not any(
++                index != self._wake_word_index and word_id == config.active_wake_words[0]
++                for index, word_id in self._entry_data.assist_satellite_wake_words.items()
++            )
+         ):
+             option = next(
+                 (

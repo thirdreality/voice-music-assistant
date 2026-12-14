@@ -1,0 +1,23 @@
+--- a/homeassistant/components/assist_pipeline/default_pipeline.py
++++ b/homeassistant/components/assist_pipeline/default_pipeline.py
+@@ -75,2 +75,3 @@
+ STREAM_RESPONSE_CHARS = 60
++VERIFIED_COMMAND_PREROLL_MS = 160
+ RUN_COMMAND_TIMEOUT_MS = 15_000
+@@ -1297,4 +1298,14 @@
+             if wake_word_audio_ms is not None:
+-                # Whole chunks only, since the partial chunk at the end is dropped
+-                skipped_ms = (wake_word_audio_ms // MS_PER_CHUNK) * MS_PER_CHUNK
++                # The first command syllable can precede the satellite trigger.
++                # Bound the STT cut only, keeping the verified timestamp for events.
++                cut_ms = wake_word_audio_ms
++                if (
++                    isinstance(wake_word_verdict, voice_support.WakeWordAccepted)
++                    and request.wake_word_audio_ms is not None
++                ):
++                    cut_ms = min(
++                        cut_ms,
++                        max(0, request.wake_word_audio_ms - VERIFIED_COMMAND_PREROLL_MS),
++                    )
++                skipped_ms = (cut_ms // MS_PER_CHUNK) * MS_PER_CHUNK
+                 stt_stream = _skip_audio(
