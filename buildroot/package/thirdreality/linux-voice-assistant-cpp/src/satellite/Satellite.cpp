@@ -121,7 +121,7 @@ bool Satellite::IsIdle() const {
 }
 
 void Satellite::OnWakeDetected(const std::string& model_id, float prob,
-                               std::optional<std::size_t> capture_end) {
+                               std::optional<std::size_t> capture_end, bool requires_verification) {
     if (state_.mic_muted.load(std::memory_order_relaxed)) return;
     const auto detected_at = std::chrono::steady_clock::now();
     const auto capture_position = capture_end ? *capture_end : mic_ring_.WritePosition();
@@ -132,7 +132,8 @@ void Satellite::OnWakeDetected(const std::string& model_id, float prob,
     }
     std::lock_guard<std::mutex> lock(pending_wake_mutex_);
     if (state_.mic_muted.load(std::memory_order_relaxed) || pending_wake_) return;
-    pending_wake_ = PendingWake{model_id, prob, capture_position, capture_end.has_value(), detected_at};
+    pending_wake_ = PendingWake{model_id, prob, capture_position, capture_end.has_value(),
+                                requires_verification, detected_at};
 }
 
 void Satellite::OnStopDetected() {
@@ -322,10 +323,12 @@ void Satellite::StartPipeline(const PendingWake& wake) {
     // speech use the ordinary wake path.
     const bool local_voice = LocalVoiceEnabled();
     if (!local_voice && state_.RequestedVoiceBackend() != "ha") return;
-    const bool check_requested = !local_voice && !pipeline_active_ && !timer_ringing_ &&
-        !wake.model_id.empty() && state_.wants_wake_word_audio && state_.wants_wake_word_audio();
+    const bool check_requested = !wake.model_id.empty() && VerificationRequested();
     // Player state detects playback even when the AFE has no render reference.
     const bool bypass_check = check_requested && PlaybackActive();
+    const bool verify = check_requested && !bypass_check && wake.aligned_capture_position;
+    // Never turn a verification-only hit into a barge-in or an ordinary turn.
+    if (wake.requires_verification && !verify) return;
     if (pipeline_active_) {
         if (barge_in) {
             LVA_LOGI(kTag,
@@ -354,6 +357,26 @@ void Satellite::StartPipeline(const PendingWake& wake) {
         LVA_LOGI(kTag, "wake during timer ring — stopping ring and listening");
         StopTimerRing();
     }
+    std::uint32_t wake_audio_bytes = 0;
+    if (!local_voice) {
+        const auto channels = mic_ring_.ChannelCount();
+        const int pre_roll_ms = verify ? kWakeCheckPreRollMs
+                                       : std::clamp(state_.wake_pre_roll_ms, 0, kWakeHistoryMs);
+        const auto retained = mic_ring_.KeepFrom(
+            wake.capture_position, pre_roll_ms * kSamplesPerMs * channels);
+        if (verify) {
+            wake_audio_bytes = static_cast<std::uint32_t>(
+                (retained.pre_roll_samples / channels) * sizeof(std::int16_t));
+        }
+        if (wake.requires_verification && wake_audio_bytes == 0) return;
+        const auto frames = retained.samples / channels;
+        LVA_LOGD(kTag, "wake audio retained: %zu samples (%.0f ms), pre-roll=%d ms",
+                 frames, static_cast<double>(frames) / kSamplesPerMs, pre_roll_ms);
+        LVA_LOGD(kTag, "wake PCM: aligned=%d channels=%zu prefix_frames=%zu post_wake_frames=%zu",
+                 wake.aligned_capture_position, channels, retained.pre_roll_samples / channels,
+                 frames - retained.pre_roll_samples / channels);
+    }
+
     ha_question_answer_ = false;
     const std::string wake_word_phrase = WakeWordPhraseFor(wake.model_id);
     LVA_LOGI(kTag, "starting voice pipeline (wake='%s')",
@@ -387,34 +410,13 @@ void Satellite::StartPipeline(const PendingWake& wake) {
     continue_conversation_ = false;
     speech_active_         = false;
 
-    std::uint32_t wake_audio_bytes = 0;
-    if (!local_voice) {
-        // A wake tap may contain PCM that the HA ring dropped during an
-        // overrun. Without an aligned position, use the ordinary pre-roll.
-        const bool verify = check_requested && !bypass_check && wake.aligned_capture_position;
-        const auto channels = mic_ring_.ChannelCount();
-        const int pre_roll_ms = verify ? kWakeCheckPreRollMs
-                                       : std::clamp(state_.wake_pre_roll_ms, 0, kWakeHistoryMs);
-        const auto retained = mic_ring_.KeepFrom(
-            wake.capture_position, pre_roll_ms * kSamplesPerMs * channels);
-        if (verify) {
-            wake_audio_bytes = static_cast<std::uint32_t>(
-                (retained.pre_roll_samples / channels) * sizeof(std::int16_t));
-        }
-        wake_detected_at_ = wake.detected_at;
-        first_audio_pending_ = true;
-        const auto frames = retained.samples / channels;
-        LVA_LOGD(kTag, "wake audio retained: %zu samples (%.0f ms), pre-roll=%d ms",
-                 frames, static_cast<double>(frames) / kSamplesPerMs, pre_roll_ms);
-        LVA_LOGD(kTag, "wake PCM: aligned=%d channels=%zu prefix_frames=%zu post_wake_frames=%zu",
-                 wake.aligned_capture_position, channels, retained.pre_roll_samples / channels,
-                 frames - retained.pre_roll_samples / channels);
-    }
     if (wake_audio_bytes == 0) {
         lva::tr::Show(lva::tr::LedState::Listening);
         Duck();
     }
     if (!local_voice) {
+        wake_detected_at_ = wake.detected_at;
+        first_audio_pending_ = true;
         if (bypass_check) LVA_LOGD(kTag, "HA wake verification bypassed during speaker playback");
         OpenStreamToHa(wake_word_phrase, wake, wake_audio_bytes);
         if (is_streaming_audio_) PumpAudioToHa();
@@ -1217,6 +1219,12 @@ void Satellite::OnVoiceEvent(
     }
 }
 
+bool Satellite::VerificationRequested() const {
+    return !LocalVoiceEnabled() && state_.RequestedVoiceBackend() == "ha" &&
+           !pipeline_active_ && !timer_ringing_ && state_.wants_wake_word_audio &&
+           state_.wants_wake_word_audio();
+}
+
 bool Satellite::PlaybackActive() const {
     return music_player_->State() == lva::audio::PlayerState::kPlaying ||
            (announce_player_ && announce_player_->State() == lva::audio::PlayerState::kPlaying) ||
@@ -1229,6 +1237,7 @@ lva::audio::WakeMode Satellite::CurrentWakeMode() const {
     if (announce_player_ && announce_player_->State() == lva::audio::PlayerState::kPlaying)
         return lva::audio::WakeMode::kAnnouncement;
     if (PlaybackActive()) return lva::audio::WakeMode::kPlayback;
+    if (VerificationRequested()) return lva::audio::WakeMode::kVerified;
     return lva::audio::WakeMode::kIdle;
 }
 

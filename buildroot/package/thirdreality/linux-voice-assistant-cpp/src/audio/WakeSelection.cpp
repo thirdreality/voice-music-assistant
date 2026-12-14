@@ -72,11 +72,12 @@ bool LoadWakeSlot(WakeSelection& selection, const std::filesystem::path& path, b
 }
 
 static void SetDetectorCutoffs(const std::string& id, float value, WakeWordEngine& primary,
-                               WakeWordEngine* shadow, float normal, std::optional<double> linear) {
+                               WakeWordEngine* shadow, float normal, std::optional<double> linear,
+                               float ordinary) {
     for (const auto& m : primary.SnapshotModels())
-        if (m->config().id == id) m->SetProbabilityCutoff(value);
+        if (m->config().id == id) m->SetProbabilityCutoff(value, ordinary);
     for (const auto& m : primary.SnapshotOpenModels())
-        if (m->config().id == id) m->SetProbabilityCutoff(value);
+        if (m->config().id == id) m->SetProbabilityCutoff(value, ordinary);
     if (shadow) {
         for (const auto& m : shadow->SnapshotModels()) {
             if (m->config().id != id) continue;
@@ -101,14 +102,15 @@ static void SetDetectorCutoffs(const std::string& id, float value, WakeWordEngin
 }
 
 void SetWakeCutoff(const std::string& id, float value, WakeWordEngine& primary, WakeWordEngine* shadow) {
-    SetDetectorCutoffs(id, value, primary, shadow, value, std::nullopt);
+    SetDetectorCutoffs(id, value, primary, shadow, value, std::nullopt, value);
 }
 
 void ApplyWakeCutoffs(WakeWordEngine& primary, WakeWordEngine* shadow,
                       const state::Preferences& prefs, WakeMode mode) {
     using Setting = std::optional<double>;
     const auto apply = [&](const std::string& id, Setting normal, Setting playback,
-                           Setting linear_playback, Setting tts, Setting linear_tts) {
+                           Setting linear_playback, Setting tts, Setting linear_tts,
+                           Setting verified = std::nullopt) {
         if (!normal) return;
         Setting main, linear;
         if (mode == WakeMode::kPlayback || mode == WakeMode::kAnnouncement) {
@@ -119,18 +121,22 @@ void ApplyWakeCutoffs(WakeWordEngine& primary, WakeWordEngine* shadow,
                 if (linear_tts) linear = linear_tts;
                 else if (tts) linear = tts;
             }
+        } else if (mode == WakeMode::kVerified) {
+            main = verified;  // The linear detector never uses a verification override.
         }
-        SetDetectorCutoffs(id, main.value_or(*normal), primary, shadow, *normal, linear);
+        const float cutoff = main.value_or(*normal);
+        SetDetectorCutoffs(id, cutoff, primary, shadow, *normal, linear,
+                           mode == WakeMode::kVerified ? *normal : cutoff);
     };
     const auto& ids = prefs.active_wake_words;
     if (!ids.empty() && ids[0])
         apply(*ids[0], prefs.wake_word_1_sensitivity, prefs.playback_wake_word_1_cutoff,
               prefs.linear_playback_wake_word_1_cutoff, prefs.tts_wake_word_1_cutoff,
-              prefs.linear_tts_wake_word_1_cutoff);
+              prefs.linear_tts_wake_word_1_cutoff, prefs.verified_wake_word_1_cutoff);
     if (ids.size() > 1 && ids[1])
         apply(*ids[1], prefs.wake_word_2_sensitivity, prefs.playback_wake_word_2_cutoff,
               prefs.linear_playback_wake_word_2_cutoff, prefs.tts_wake_word_2_cutoff,
-              prefs.linear_tts_wake_word_2_cutoff);
+              prefs.linear_tts_wake_word_2_cutoff, prefs.verified_wake_word_2_cutoff);
     apply("stop", prefs.stop_word_sensitivity, prefs.playback_stop_word_cutoff,
           prefs.linear_playback_stop_word_cutoff, prefs.tts_stop_word_cutoff,
           prefs.linear_tts_stop_word_cutoff);

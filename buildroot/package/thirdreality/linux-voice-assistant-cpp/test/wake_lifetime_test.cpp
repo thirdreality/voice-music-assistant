@@ -49,8 +49,9 @@ int main(int argc, char** argv) {
         std::atomic<unsigned> primary_hits{0}, shadow_hits{0};
         WakeWordEngine primary(pcm), shadow(linear, Source::kLinearAec);
         auto on_detected = [&](Source source, const std::string& id, float,
-                               std::optional<std::size_t> capture_end) {
+                               std::optional<std::size_t> capture_end, bool requires_verification) {
             if (id == "stop") return;
+            Check(requires_verification == (source == Source::kPostApm), "wrong verification policy");
             Check(capture_end.has_value(), "lost capture position");
             if (source == Source::kPostApm) {
                 Check(*capture_end <= input.size(), "wrong primary source");
@@ -73,7 +74,7 @@ int main(int argc, char** argv) {
             auto second = MicroWakeWord::FromConfig(path);
             Check(first && second, "wake load failed");
             // Force callbacks on silence so this test can wait for real inferences.
-            first->SetProbabilityCutoff(-1);
+            first->SetProbabilityCutoff(-1, 1);  // Every hit needs HA verification.
             second->SetProbabilityCutoff(-1);
             primary.Stop();
             shadow.Stop();

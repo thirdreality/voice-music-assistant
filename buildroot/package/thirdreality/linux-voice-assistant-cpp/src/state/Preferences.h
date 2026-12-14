@@ -39,6 +39,9 @@ class Preferences {
     std::optional<double> playback_wake_word_2_cutoff;
     std::optional<double> playback_stop_word_cutoff;
 
+    std::optional<double> verified_wake_word_1_cutoff;
+    std::optional<double> verified_wake_word_2_cutoff;
+
     std::optional<double> tts_wake_word_1_cutoff;
     std::optional<double> tts_wake_word_2_cutoff;
     std::optional<double> tts_stop_word_cutoff;
@@ -112,6 +115,10 @@ inline constexpr WakeCutoffSetting kWakeCutoffs[] = {
      &Preferences::playback_wake_word_2_cutoff},
     {"playback_stop_word_cutoff", "Playback Stop Word Cutoff",
      &Preferences::playback_stop_word_cutoff},
+    {"verified_wake_word_1_cutoff", "Verified Wake Word 1 Cutoff",
+     &Preferences::verified_wake_word_1_cutoff},
+    {"verified_wake_word_2_cutoff", "Verified Wake Word 2 Cutoff",
+     &Preferences::verified_wake_word_2_cutoff},
     {"tts_wake_word_1_cutoff", "TTS Wake Word 1 Cutoff",
      &Preferences::tts_wake_word_1_cutoff, true},
     {"tts_wake_word_2_cutoff", "TTS Wake Word 2 Cutoff",

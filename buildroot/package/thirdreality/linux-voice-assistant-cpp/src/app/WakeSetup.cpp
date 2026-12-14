@@ -84,7 +84,7 @@ void Application::LoadWakeModels() {
 void Application::StartWakeDetection() {
     using Source = lva::audio::WakeWordEngine::Source;
     const auto on_detected = [this](Source source, const std::string& model_id, float prob,
-                                    std::optional<std::size_t> capture_end) {
+                                    std::optional<std::size_t> capture_end, bool requires_verification) {
         const bool linear = source == Source::kLinearAec;
         const char* source_tag = linear ? "linear_aec" : "post_apm";
         const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -105,6 +105,9 @@ void Application::StartWakeDetection() {
             return;
         }
 
+        // An unaligned weak candidate must not suppress an ordinary hit.
+        if (requires_verification && !capture_end) return;
+
         // Both detectors can report the same utterance on different threads.
         auto previous = last_wake_dispatch_ns.load(std::memory_order_relaxed);
         do {
@@ -118,7 +121,7 @@ void Application::StartWakeDetection() {
 
         LVA_LOGD("wake", "wake candidate source=%s id=%s prob=%.3f",
                  source_tag, model_id.c_str(), prob);
-        satellite->OnWakeDetected(model_id, prob, capture_end);
+        satellite->OnWakeDetected(model_id, prob, capture_end, requires_verification);
     };
 
     wakeword_engine->SetDetectionCallback(on_detected);

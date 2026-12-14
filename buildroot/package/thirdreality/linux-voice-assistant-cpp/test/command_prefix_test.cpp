@@ -62,7 +62,25 @@ static void CheckHaPrefix(bool verify, bool play_music, int override_ms = -1) {
         }
         return true;
     };
-    sat.OnWakeDetected("fixture", .9f, marker * 2);
+    if (verify && !play_music) {
+        auto reject = [&](std::optional<std::size_t> end) {
+            sat.OnWakeDetected("fixture", .45f, end, true);
+            sat.OnLoopTick();
+            Require(speech.empty() && raw.empty() && !announce.pending && !prefix,
+                    "verification-only wake started an ordinary turn");
+        };
+        reject(std::nullopt);  // Dropped capture.
+        reject(0);             // Marker has no prefix left in the ring.
+        state.wants_wake_word_audio = [] { return false; };
+        reject(marker * 2);
+        state.wants_wake_word_audio = [] { return true; };
+    }
+    if (verify && play_music) {
+        sat.OnWakeDetected("fixture", .45f, marker * 2, true);
+        sat.OnLoopTick();
+        Require(speech.empty() && !announce.pending, "weak wake bypassed during playback");
+    }
+    sat.OnWakeDetected("fixture", .9f, marker * 2, verify && !play_music);
     sat.OnLoopTick();
     Require(!speech.empty(), "missing first packet while chime is pending");
     for (int i=0; i<20; ++i) sat.OnLoopTick();

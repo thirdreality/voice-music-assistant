@@ -49,7 +49,8 @@ class Satellite {
     Satellite& operator=(const Satellite&) = delete;
 
     void OnWakeDetected(const std::string& model_id, float prob,
-                        std::optional<std::size_t> capture_end = std::nullopt);
+                        std::optional<std::size_t> capture_end = std::nullopt,
+                        bool requires_verification = false);
 
     void OnStopDetected();
 
@@ -87,6 +88,7 @@ class Satellite {
         float       prob = 0.0f;
         std::size_t capture_position = 0;
         bool aligned_capture_position = false;
+        bool requires_verification = false;
         std::chrono::steady_clock::time_point detected_at{};
     };
 
@@ -250,6 +252,7 @@ class Satellite {
     std::string tts_playback_path_;
 
     bool PlaybackActive() const;
+    bool VerificationRequested() const;
     lva::audio::WakeMode CurrentWakeMode() const;
     lva::audio::WakeMode wake_mode_ = lva::audio::WakeMode::kIdle;
     lva::audio::WakeWordEngine* shadow_engine_ = nullptr;

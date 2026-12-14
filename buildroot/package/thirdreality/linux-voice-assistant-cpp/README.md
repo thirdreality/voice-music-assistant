@@ -40,6 +40,7 @@ aarch64, Buildroot).
 | Wake Word 1 / 2 Sensitivity | `wake_word_1_sensitivity`, `wake_word_2_sensitivity` |
 | Playback Wake Word 1 / 2 Cutoff | `playback_wake_word_1_cutoff`, `playback_wake_word_2_cutoff` |
 | Playback Stop Word Cutoff | `playback_stop_word_cutoff` |
+| Verified Wake Word 1 / 2 Cutoff | `verified_wake_word_1_cutoff`, `verified_wake_word_2_cutoff` |
 | TTS Wake Word 1 Cutoff | `tts_wake_word_1_cutoff` |
 | TTS Wake Word 2 Cutoff | `tts_wake_word_2_cutoff` |
 | TTS Stop Word Cutoff | `tts_stop_word_cutoff` |
@@ -148,6 +149,10 @@ for microWakeWord only. The first nonzero setting in each row wins.
 |---|---|---|
 | Primary | Playback | TTS → Playback |
 | Linear AEC | Linear Playback → Playback | Linear TTS → TTS → Linear Playback → Playback |
+
+Verified overrides apply to the primary detector when HA requests a wake
+prefix on a fresh idle turn. HA requests verification per connection, so use
+automatic for a slot whose wake word is unsupported by your HA pipeline.
 
 Mute and disconnect clear retained history. Continued conversation starts with
 fresh audio after its configured settle delay. The separate on-device STT

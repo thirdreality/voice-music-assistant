@@ -115,12 +115,12 @@ void WakeWordEngine::Stop() {
 }
 
 void WakeWordEngine::NotifyDetection(const std::string& model_id, float prob,
-                                     std::optional<std::size_t> capture_end) {
+                                     std::optional<std::size_t> capture_end, bool requires_verification) {
     total_detections_.fetch_add(1, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lk(cb_mtx_);
     if (!on_detected_ || discard_history_.load(std::memory_order_acquire)) return;
     try {
-        on_detected_(source_, model_id, prob, capture_end);
+        on_detected_(source_, model_id, prob, capture_end, requires_verification);
     } catch (...) {
         LVA_LOGE(kTag, "detection callback failed for %s", model_id.c_str());
     }
@@ -176,8 +176,9 @@ void WakeWordEngine::ThreadLoop() {
             if (frames > 0) {
                 for (auto& model : active_micro) {
                     float last_prob = 0.0f;
-                    if (model->Process(feature_buf.data(), frames, &last_prob)) {
-                        NotifyDetection(model->config().id, last_prob, capture_end);
+                    bool requires_verification = false;
+                    if (model->Process(feature_buf.data(), frames, &last_prob, &requires_verification)) {
+                        NotifyDetection(model->config().id, last_prob, capture_end, requires_verification);
                     }
                 }
             }
@@ -189,9 +190,10 @@ void WakeWordEngine::ThreadLoop() {
             if (!oww_embeddings.empty()) {
                 for (auto& model : active_open) {
                     float last_prob = 0.0f;
+                    bool requires_verification = false;
                     if (model->Process(oww_embeddings.data(),
-                                       oww_embeddings.size(), &last_prob)) {
-                        NotifyDetection(model->config().id, last_prob, capture_end);
+                                       oww_embeddings.size(), &last_prob, &requires_verification)) {
+                        NotifyDetection(model->config().id, last_prob, capture_end, requires_verification);
                     }
                 }
             }

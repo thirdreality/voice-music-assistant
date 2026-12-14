@@ -18,6 +18,7 @@
 | #25 | HA 写入 6 个新设置，确认落盘，重启语音服务约 3.6 秒后 HA 已恢复。读回全部正确，27 个实体可用，设备、实体与 MA 播放器标识未变。恢复默认值后再次核对 | 未断电、未做保留数据升级 |
 | #30 | 通过 HA 播放静音 WAV，暂停、恢复、停止均成功。主路日志中 Okay Nabu / Stop 从 0.850 / 0.500 切换至 0.923 / 0.812，停止后回到 0.850 / 0.500 | 使用虚拟音频输出，未统计真实回声误停与打断率 |
 | #15 | 单独重载此音箱的 HA ESPHome 集成 3 次，均恢复实体和唤醒配置，音箱 PID 未变。另在板上运行 TCP 订阅重叠回归通过 | 没有重启整台 HA 或切断网络 |
+| #31 | 两槽复核设置可读写，板上前缀测试程序覆盖双路对齐及播放绕过 | 真实 HA 只走普通 Assist，尚未验证官方复核服务 |
 
 语音与播放测试使用板上原版程序临时切换至隔离的 PulseAudio 虚拟输入、输出，测试音量 10%。合成口令为 “Okay Nabu, what time is it”。测试后已恢复默认 ALSA 服务、Okay Nabu、麦克风开启、原音量 50% 和全部 6 个设置的默认值。HA 与 MA 均空闲，无残余定时器。对真实 ALSA 四通道 16 kHz 采集连续抽样 300 次，全部为 RUNNING，应用读指针持续推进，观测的最大可读积压为 320 帧（20 ms，缓冲容量 500 ms）。未保存办公室录音。短时抽样无法证明长期零丢帧。
 
@@ -35,6 +36,7 @@
 | 4 | P1 | [#25](https://github.com/thirdreality/voice-music-assistant/issues/25) | 已复现并修复启动覆盖，断电待测 | 对比重启、断电和保留数据升级后的配置及播放器身份 |
 | 5 | P1 | [#30](https://github.com/thirdreality/voice-music-assistant/issues/30) | 支持两槽与 Stop 独立覆盖 | 分别验证唤醒词、Stop 误触和有意打断 |
 | 6 | P2 | [#15](https://github.com/thirdreality/voice-music-assistant/issues/15) | 已修复新旧语音连接重叠时的漏订阅 | HA 重启、断网后自动重连并完成一轮 Assist |
+| 7 | P1 | [#31](https://github.com/thirdreality/voice-music-assistant/issues/31) | 已加独立复核阈值，待 HA 联调 | 核对接受、拒绝、播放绕过及不支持词的行为 |
 | 8 | P2 | [PR #29](https://github.com/thirdreality/voice-music-assistant/pull/29) | 按要求暂缓，未纳入本轮 | 物理按键单次反馈，连续按键不叠音 |
 
 ### 1. 远场 STT 与全零音频
@@ -122,6 +124,15 @@
 [ApiServer.cpp](../buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/ApiServer.cpp) 已启用 TCP 保活。按[原用户的重启步骤](https://github.com/thirdreality/voice-music-assistant/issues/15#issuecomment-5696812530)先只重启 HA Core，另测集成重载、网络中断和旧连接未正常关闭。记录 6053 连接数、Hello 响应耗时和恢复时间。每轮须无需重启音箱即可恢复实体、完成语音及媒体控制。失败时先留存连接状态和日志。
 
 **已复现订阅重叠。** 新 HA 先请求语音，旧连接稍后断开。原来新连接仍可访问实体，却收不到语音。现在旧语音连接意外断开时，仅对仍有被拒绝订阅的连接发起断开，让客户端重连并显式订阅。旧连接主动退订时，留 500 ms 供 HA 更新订阅标志。若届时仍无语音订阅者，同样让等待中的客户端重连，即使旧套接字仍在线。不提升观察连接的权限，不转发旧会话音频。已取消订阅的客户端和纯诊断连接保持在线。[voice_owner.cpp](../buildroot/package/thirdreality/linux-voice-assistant-cpp/test/voice_owner.cpp) 用本地 TCP 套接字复现，修后连续通过 5 轮。重连由模拟客户端发起，真实 HA 自动重试与断网等待时间仍待测。
+
+### 7. HA 两阶段唤醒
+
+[PR #34](https://github.com/thirdreality/voice-music-assistant/pull/34) 已合入。空闲时发送最多 1.5 秒唤醒前缀，播放期间绕过复核。[实现说明](../buildroot/package/thirdreality/linux-voice-assistant-cpp/README.md)与[官方 Voice Support](https://www.home-assistant.io/integrations/voice_support/)可供核对。
+
+- 已在 Voice Support 0.3.1 验证 Okay Nabu 的接受与拒绝。拒绝后无 STT、无播报，下一次能唤醒。Alexa 已测普通 Assist 回退。这些实测基于本轮调整前的固件。
+- 补测 Hey Jarvis、Hey Mycroft、混合不支持词、服务暂时不可达、播放绕过与 Cloud STT v2 选路。验证复核拒绝安静退出、合法命令仅执行一次、断连或静音不复用旧音频。确认播放优先于复核，恢复空闲后按订阅状态选取阈值。公开版可用性还需在实际发布后确认。
+
+**离线复测。** 新增 `Verified Wake Word 1/2 Cutoff`。HA 请求唤醒前缀、设备空闲并使用 HA 后端时生效，播放时优先用播放阈值。Stop 与线性副路不会应用复核阈值。仅达到宽松复核阈值的命中必须带有对齐的非空前缀。离线测试覆盖丢帧、前缀过期、取消复核及播放切换，这些情况下丢弃该命中，不触发提示音或上传。已验证两槽独立读回、原始与增强通道前缀对齐、播放绕过、本地首词。订阅标志属于整个连接，不能据此确认 HA 支持某个词。混用未支持的词时，建议该槽保持 0。
 
 ### 8. 按键提示音（暂缓）
 

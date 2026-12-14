@@ -126,8 +126,7 @@ std::unique_ptr<MicroWakeWord> MicroWakeWord::FromConfig(
              out->input_scale_, out->input_zero_point_,
              out->output_scale_, out->output_zero_point_);
 
-    out->cutoff_live_.store(cfg.probability_cutoff,
-                            std::memory_order_relaxed);
+    out->SetProbabilityCutoff(cfg.probability_cutoff);
     out->ok_ = true;
     return out;
 }
@@ -174,8 +173,10 @@ float MicroWakeWord::InvokeOnce(const float* stride_features) {
 
 bool MicroWakeWord::Process(const float* frames,
                             std::size_t frame_count,
-                            float* out_last_prob) {
+                            float* out_last_prob, bool* requires_verification) {
+    const auto threshold = cutoff_live_.load(std::memory_order_relaxed);
     bool detected = false;
+    bool ordinary_hit = false;
     if (!ok_) return false;
 
     const std::size_t target = static_cast<std::size_t>(stride_) * MicroFeatures::kFeatureSize;
@@ -203,10 +204,11 @@ bool MicroWakeWord::Process(const float* frames,
                               probabilities_.begin(),
                               probabilities_.end(), 0.0f)
                           / static_cast<float>(probabilities_.size());
-        const float cutoff = cutoff_live_.load(std::memory_order_relaxed);
+        const float cutoff = threshold.cutoff;
 
         const bool hit = mean > cutoff;
         detected |= hit;
+        ordinary_hit |= hit && mean > threshold.ordinary;
 
         if (lva::log::GetLevel() != lva::log::Level::kDebug) continue;
         // Keep a sparse heartbeat even when the room is quiet.
@@ -221,6 +223,7 @@ bool MicroWakeWord::Process(const float* frames,
     }
 
     if (out_last_prob) *out_last_prob = last_prob_;
+    if (requires_verification) *requires_verification = detected && !ordinary_hit;
     return detected;
 }
 

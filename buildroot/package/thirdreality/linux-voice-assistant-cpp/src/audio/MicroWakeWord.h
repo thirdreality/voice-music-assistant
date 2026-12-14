@@ -12,6 +12,7 @@
 
 #include "audio/MicroFeatures.h"
 #include "audio/TfliteRuntime.h"
+#include "audio/WakeThreshold.h"
 
 namespace lva::audio {
 
@@ -50,16 +51,17 @@ class MicroWakeWord {
         far_end_telemetry_.store(active, std::memory_order_relaxed);
     }
 
-    void SetProbabilityCutoff(float v) noexcept {
-        cutoff_live_.store(v, std::memory_order_relaxed);
+    void SetProbabilityCutoff(float v) noexcept { SetProbabilityCutoff(v, v); }
+    void SetProbabilityCutoff(float v, float ordinary) noexcept {
+        cutoff_live_.store({v, ordinary}, std::memory_order_relaxed);
     }
     float ProbabilityCutoff() const noexcept {
-        return cutoff_live_.load(std::memory_order_relaxed);
+        return cutoff_live_.load(std::memory_order_relaxed).cutoff;
     }
 
     bool Process(const float* frames,
                  std::size_t frame_count,
-                 float* out_last_prob = nullptr);
+                 float* out_last_prob = nullptr, bool* requires_verification = nullptr);
 
     void Reset();
 
@@ -73,7 +75,7 @@ class MicroWakeWord {
     bool   ok_ = false;
 
     // Set on the main thread, read on the wake-word thread.
-    std::atomic<float> cutoff_live_{0.85f};
+    std::atomic<WakeThreshold> cutoff_live_{{0.85f, 0.85f}};
 
     TfliteRuntime runtime_;
 

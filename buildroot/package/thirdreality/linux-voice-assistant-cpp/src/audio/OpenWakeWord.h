@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "audio/TfliteRuntime.h"
+#include "audio/WakeThreshold.h"
 
 namespace lva::audio {
 
@@ -36,23 +37,24 @@ class OpenWakeWord {
     const Config& config() const noexcept { return cfg_; }
 
     // Set on the main thread, read on the wake-word thread.
-    void SetProbabilityCutoff(float v) noexcept {
-        cutoff_live_.store(v, std::memory_order_relaxed);
+    void SetProbabilityCutoff(float v) noexcept { SetProbabilityCutoff(v, v); }
+    void SetProbabilityCutoff(float v, float ordinary) noexcept {
+        cutoff_live_.store({v, ordinary}, std::memory_order_relaxed);
     }
     float ProbabilityCutoff() const noexcept {
-        return cutoff_live_.load(std::memory_order_relaxed);
+        return cutoff_live_.load(std::memory_order_relaxed).cutoff;
     }
 
     // Takes multiples of kWwFeatures floats; true on detection.
     bool Process(const float* embeddings, std::size_t num_embeddings,
-                 float* out_last_prob = nullptr);
+                 float* out_last_prob = nullptr, bool* requires_verification = nullptr);
 
     void Reset();
 
    private:
     Config cfg_;
     bool ok_ = false;
-    std::atomic<float> cutoff_live_{0.5f};
+    std::atomic<WakeThreshold> cutoff_live_{{0.5f, 0.5f}};
     TfliteRuntime runtime_;
     int input_windows_ = 16;
 

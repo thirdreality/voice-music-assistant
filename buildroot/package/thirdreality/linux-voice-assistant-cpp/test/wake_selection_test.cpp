@@ -134,6 +134,15 @@ int main(int argc, char** argv) {
             if (percent == 97) Check(std::abs(mapped - .40f) < .001, "manifest operating point");
             previous = mapped;
         }
+        prefs.verified_wake_word_1_cutoff = .31;
+        prefs.verified_wake_word_2_cutoff = .42;
+        audio::ApplyWakeCutoffs(primary, &shadow, prefs, audio::WakeMode::kVerified);
+        Check(std::abs(primary.SnapshotModels().front()->ProbabilityCutoff() -
+                       (open_first ? .42 : .31)) < .001 &&
+              std::abs(primary.SnapshotOpenModels().front()->ProbabilityCutoff() -
+                       (open_first ? .31 : .42)) < .001 &&
+              std::abs(shadow.SnapshotModels().front()->ProbabilityCutoff() - .4) < .001,
+              "verified cutoff affected playback or the wrong slot");
         prefs.linear_playback_wake_word_1_cutoff.reset();
         prefs.linear_playback_wake_word_2_cutoff.reset();
         prefs.playback_wake_word_1_cutoff = .61;
@@ -167,6 +176,8 @@ int main(int argc, char** argv) {
               "playback settings leaked into idle");
         Check(prefs.SaveToFile(argv[2]), "save");
         auto restored = state::Preferences::LoadFromFile(argv[2]);
+        Check(restored.verified_wake_word_1_cutoff == .31 && restored.verified_wake_word_2_cutoff == .42,
+              "reboot lost verified cutoffs");
         Check(restored.playback_wake_word_1_cutoff == .61 && restored.playback_wake_word_2_cutoff == .72,
               "reboot lost playback cutoffs");
         Check(restored.active_wake_words == prefs.active_wake_words && restored.active_wake_types == prefs.active_wake_types,
@@ -202,9 +213,9 @@ int main(int argc, char** argv) {
     audio::ApplyWakeCutoffs(primary, &shadow, prefs, audio::WakeMode::kPlayback);
     Check(std::abs(primary.SnapshotModels()[0]->ProbabilityCutoff() - .88) < .001 &&
           std::abs(shadow.SnapshotModels()[0]->ProbabilityCutoff() - .88) < .001, "Stop playback override");
-    audio::ApplyWakeCutoffs(primary, &shadow, prefs, audio::WakeMode::kIdle);
+    audio::ApplyWakeCutoffs(primary, &shadow, prefs, audio::WakeMode::kVerified);
     Check(std::abs(primary.SnapshotModels()[0]->ProbabilityCutoff() - .65) < .001,
-          "Stop inherited playback threshold");
+          "Stop inherited verification threshold");
     prefs.linear_playback_stop_word_cutoff = .76;
     prefs.tts_stop_word_cutoff = .91;
     prefs.linear_tts_stop_word_cutoff = .93;

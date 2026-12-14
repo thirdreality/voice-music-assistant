@@ -30,7 +30,7 @@ std::filesystem::path FindWakeConfig(const std::filesystem::path& preferred,
 bool LoadWakeSlot(WakeSelection& selection, const std::filesystem::path& path, bool shadow);
 void InstallWakeSelection(WakeSelection selection, WakeWordEngine& primary, WakeWordEngine* shadow,
                           state::Preferences& prefs);
-enum class WakeMode { kIdle, kPlayback, kAnnouncement };
+enum class WakeMode { kIdle, kPlayback, kAnnouncement, kVerified };
 void ApplyWakeCutoffs(WakeWordEngine& primary, WakeWordEngine* shadow,
                       const state::Preferences& prefs, WakeMode mode);
 void SetWakeCutoff(const std::string& id, float value, WakeWordEngine& primary, WakeWordEngine* shadow);

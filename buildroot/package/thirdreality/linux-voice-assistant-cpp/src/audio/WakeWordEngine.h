@@ -25,7 +25,7 @@ class WakeWordEngine {
     // The capture cursor is the end of the chunk fed into the detector.
     using DetectionCallback =
         std::function<void(Source source, const std::string& model_id, float prob,
-                           std::optional<std::size_t> capture_end)>;
+                           std::optional<std::size_t> capture_end, bool requires_verification)>;
 
     explicit WakeWordEngine(PcmRingBuffer& ring, Source source = Source::kPostApm);
     ~WakeWordEngine();
@@ -65,7 +65,7 @@ class WakeWordEngine {
    private:
     void ThreadLoop();
     void NotifyDetection(const std::string& model_id, float prob,
-                         std::optional<std::size_t> capture_end);
+                         std::optional<std::size_t> capture_end, bool requires_verification);
 
     PcmRingBuffer&  ring_;
     const Source source_;

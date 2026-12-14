@@ -63,8 +63,7 @@ std::unique_ptr<OpenWakeWord> OpenWakeWord::FromConfig(
     }
 
     out->emb_buf_.resize(kMaxEmb * kWwFeatures, 0.0f);
-    out->cutoff_live_.store(out->cfg_.probability_cutoff,
-                            std::memory_order_relaxed);
+    out->SetProbabilityCutoff(out->cfg_.probability_cutoff);
     out->ok_ = true;
 
     LVA_LOGD(kTag, "loaded '%s' from %s (input_windows=%d cutoff=%.3f)",
@@ -74,7 +73,7 @@ std::unique_ptr<OpenWakeWord> OpenWakeWord::FromConfig(
 }
 
 bool OpenWakeWord::Process(const float* embeddings, std::size_t num_embeddings,
-                           float* out_last_prob) {
+                           float* out_last_prob, bool* requires_verification) {
     if (!ok_) return false;
     if (input_windows_ <= 0) return false;  // guard against bad shape
 
@@ -96,7 +95,9 @@ bool OpenWakeWord::Process(const float* embeddings, std::size_t num_embeddings,
         new_embeddings_ = std::min(kMaxEmb, new_embeddings_ + num_emb_vectors);
     }
 
+    const auto threshold = cutoff_live_.load(std::memory_order_relaxed);
     bool detected = false;
+    bool ordinary_hit = false;
 
     while (new_embeddings_ >= input_windows_) {
         const int start = (kMaxEmb - new_embeddings_) * kWwFeatures;
@@ -122,7 +123,8 @@ bool OpenWakeWord::Process(const float* embeddings, std::size_t num_embeddings,
             float sum = 0.0f;
             for (float p : probabilities_) sum += p;
             const float mean = sum / static_cast<float>(probabilities_.size());
-            if (mean >= cutoff_live_.load(std::memory_order_relaxed)) {
+            if (mean >= threshold.cutoff) {
+                ordinary_hit = mean >= threshold.ordinary;
                 detected = true;
                 probabilities_.clear();
                 new_embeddings_ = 0;
@@ -131,6 +133,7 @@ bool OpenWakeWord::Process(const float* embeddings, std::size_t num_embeddings,
     }
 
     if (out_last_prob) *out_last_prob = last_prob_;
+    if (requires_verification) *requires_verification = detected && !ordinary_hit;
     return detected;
 }
 
