@@ -189,12 +189,14 @@ bool WriteJsonInt(const char* path, const char* field, int value) {
 // standalone client, so the client_id and pairing survive the move.
 // ---------------------------------------------------------------------------
 
-class FilePersistenceProvider : public SendspinPersistenceProvider {
+class FilePersistenceProvider : public SendspinPersistenceProvider, public SendspinNetworkProvider {
    public:
-    FilePersistenceProvider() {
-        std::ifstream test(kSendspinConf);
+    explicit FilePersistenceProvider(std::string state_dir = kSendspinStateDir,
+                                     const char* config_path = kSendspinConf)
+        : state_dir_(std::move(state_dir)) {
+        std::ifstream test(config_path);
         if (!test) {
-            std::ofstream out(kSendspinConf, std::ios::trunc);
+            std::ofstream out(config_path, std::ios::trunc);
             out << "{\n  \"led_disabled\": 1\n}\n";
         } else {
             std::string content((std::istreambuf_iterator<char>(test)),
@@ -212,25 +214,25 @@ class FilePersistenceProvider : public SendspinPersistenceProvider {
                     content.insert(close, has_fields
                                               ? ",\n  \"led_disabled\": 1\n"
                                               : "\n  \"led_disabled\": 1\n");
-                    std::ofstream out(kSendspinConf, std::ios::trunc);
+                    std::ofstream out(config_path, std::ios::trunc);
                     out << content;
                 } else {
-                    LVA_LOGW(kTag, "invalid config: %s", kSendspinConf);
+                    LVA_LOGW(kTag, "invalid config: %s", config_path);
                 }
             }
         }
 
-        if (::mkdir(kSendspinStateDir, 0700) != 0 && errno != EEXIST) {
-            LVA_LOGW(kTag, "mkdir(%s) failed: %s", kSendspinStateDir,
+        if (::mkdir(state_dir_.c_str(), 0700) != 0 && errno != EEXIST) {
+            LVA_LOGW(kTag, "mkdir(%s) failed: %s", state_dir_.c_str(),
                      std::strerror(errno));
-        } else if (::chmod(kSendspinStateDir, 0700) != 0) {
-            LVA_LOGW(kTag, "chmod(%s) failed: %s", kSendspinStateDir,
+        } else if (::chmod(state_dir_.c_str(), 0700) != 0) {
+            LVA_LOGW(kTag, "chmod(%s) failed: %s", state_dir_.c_str(),
                      std::strerror(errno));
         }
 
         std::array<std::uint8_t, sizeof(std::uint16_t)> stored_delay{};
         if (read_blob(persistence_keys::OUTPUT_DELAY, stored_delay) != stored_delay.size()) {
-            const int old_delay = ReadJsonInt(kSendspinConf,
+            const int old_delay = ReadJsonInt(config_path,
                                               "static_delay_ms");
             if (old_delay >= 0 && old_delay <= 5000) {
                 const auto delay = static_cast<std::uint16_t>(old_delay);
@@ -242,8 +244,13 @@ class FilePersistenceProvider : public SendspinPersistenceProvider {
         }
     }
 
+    // sendspin-cpp can start with an ephemeral identity after a failed write.
+    // Gate network admission until the player can keep the same ID on restart.
+    bool is_network_ready() override { return identity_ready_; }
+
     std::optional<std::size_t> read_blob(
         std::string_view key, std::span<std::uint8_t> out) override {
+        if (key == persistence_keys::KEYPAIR) identity_ready_ = false;
         if (!ValidKey(key)) return std::nullopt;
         std::ifstream in(BlobPath(key), std::ios::binary | std::ios::ate);
         if (!in) return std::nullopt;
@@ -254,23 +261,35 @@ class FilePersistenceProvider : public SendspinPersistenceProvider {
         if (!in.seekg(0) || (length > 0 && !in.read(reinterpret_cast<char*>(out.data()), length))) {
             return std::nullopt;
         }
+        if (key == persistence_keys::KEYPAIR) {
+            identity_ready_ = length == persistence_keys::KEYPAIR_SIZE;
+        }
         return static_cast<std::size_t>(length);
     }
 
     bool write_blob(std::string_view key, std::span<const std::uint8_t> data) override {
+        if (key == persistence_keys::KEYPAIR) {
+            identity_ready_ = data.size() == persistence_keys::KEYPAIR_SIZE && Store(key, data);
+            return identity_ready_;
+        }
+        return Store(key, data);
+    }
+
+   private:
+    const std::string state_dir_;
+    bool identity_ready_ = false;
+
+    bool Store(std::string_view key, std::span<const std::uint8_t> data) {
         if (!ValidKey(key) || data.size() > 4096) {
             return false;
         }
-        if (::mkdir(kSendspinStateDir, 0700) != 0 && errno != EEXIST) {
+        if (::mkdir(state_dir_.c_str(), 0700) != 0 && errno != EEXIST) {
             return false;
         }
 
         const std::string path = BlobPath(key);
-        const std::string tmp = path + ".tmp";
-        const int fd = ::open(tmp.c_str(),
-                              O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC |
-                                  O_NOFOLLOW,
-                              0600);
+        std::string tmp = path + ".tmp.XXXXXX";
+        const int fd = ::mkostemp(tmp.data(), O_CLOEXEC);
         if (fd < 0) return false;
         if (::fchmod(fd, 0600) != 0) {
             ::close(fd);
@@ -299,20 +318,22 @@ class FilePersistenceProvider : public SendspinPersistenceProvider {
             ::unlink(tmp.c_str());
             return false;
         }
-        if (::rename(tmp.c_str(), path.c_str()) != 0) {
+        // The library also generates a new key on a failed or truncated read.
+        // Only install a first identity. Never replace one we could not load.
+        const unsigned flags = key == persistence_keys::KEYPAIR ? RENAME_NOREPLACE : 0;
+        if (::renameat2(AT_FDCWD, tmp.c_str(), AT_FDCWD, path.c_str(), flags) != 0) {
             ::unlink(tmp.c_str());
             return false;
         }
 
         const int dir_fd =
-            ::open(kSendspinStateDir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            ::open(state_dir_.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (dir_fd < 0) return false;
         const bool synced = (::fsync(dir_fd) == 0);
         ::close(dir_fd);
         return synced;
     }
 
-   private:
     static bool ValidKey(std::string_view key) {
         if (key.empty()) return false;
         for (unsigned char c : key) {
@@ -321,8 +342,8 @@ class FilePersistenceProvider : public SendspinPersistenceProvider {
         return true;
     }
 
-    static std::string BlobPath(std::string_view key) {
-        return (std::string(kSendspinStateDir) + "/").append(key);
+    std::string BlobPath(std::string_view key) const {
+        return (state_dir_ + "/").append(key);
     }
 };
 
@@ -974,12 +995,6 @@ class PulseSink {
     std::int64_t next_stream_attempt_us_ = 0;
 };
 
-class AlwaysReadyNetwork : public SendspinNetworkProvider {
-   public:
-    // LVA starts after the first NTP sync, i.e. with the network up.
-    bool is_network_ready() override { return true; }
-};
-
 bool IsValidMac(const std::string& mac) {
     if (mac.size() != 17) return false;
     for (std::size_t i = 0; i < mac.size(); ++i) {
@@ -1011,7 +1026,6 @@ struct SendspinHub::Impl : public PlayerRoleListener,
     Callbacks callbacks;
 
     FilePersistenceProvider persistence;
-    AlwaysReadyNetwork      network;
     LedColorController      led;
     PulseSink               sink;
 
@@ -1283,7 +1297,7 @@ bool SendspinHub::Start() {
         d.client = std::make_unique<SendspinClient>(std::move(cfg));
         d.client->set_persistence_provider(&d.persistence);
         d.client->set_unpaired_access_enabled(kUnpairedAccess);
-        d.client->set_network_provider(&d.network);
+        d.client->set_network_provider(&d.persistence);
         d.client->set_listener(&d);
 
         PlayerRoleConfig player_config;
@@ -1311,8 +1325,13 @@ bool SendspinHub::Start() {
             std::clamp(d.config.initial_volume, 0, 100)));
     }
 
-    if (!d.client->start()) {
-        LVA_LOGE(kTag, "client start failed");
+    if (!d.client->start() || !d.persistence.is_network_ready()) {
+        LVA_LOGE(kTag, "client start failed%s",
+                 d.persistence.is_network_ready() ? "" : ": check Sendspin identity storage");
+        // A stopped client caches its generated key. Retry with a fresh read.
+        d.client.reset();
+        d.controller = nullptr;
+        d.player = nullptr;
         return false;
     }
     LVA_LOGI(kTag, "listening as \"%s\" (id=%s, protocol 1.0.0-rc1)",
