@@ -71,9 +71,9 @@ void Application::LoadWakeModels() {
 
     if (prefs_dirty) {
         const bool queued =
-            preferences_corrupt ? state.RequestPreferencesRecovery() : state.SavePreferences(true);
+            preferences_corrupt ? state.RequestPreferencesRecovery() : state.SaveStartupDefaults();
         if (queued) {
-            LVA_LOGD(kTag, "queued complete config for %s", state.preferences_path.c_str());
+            LVA_LOGD(kTag, "queued startup settings for %s", state.preferences_path.c_str());
         } else {
             LVA_LOGW(kTag, "failed to persist first-boot config to %s",
                      state.preferences_path.c_str());

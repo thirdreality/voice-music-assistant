@@ -58,17 +58,24 @@ bool PreferencesWriter::Start(std::filesystem::path path, const Preferences& ini
     return true;
 }
 
-bool PreferencesWriter::Queue(const Preferences& snapshot, bool force) {
+bool PreferencesWriter::Queue(const Preferences& snapshot, bool startup) {
     std::lock_guard lock(mutex_);
     if (stopping_) return false;
-    const auto keys = force ? Preferences::AllFields() : snapshot.ChangedFields(latest_);
+    // Model loading can take long enough for the hardware switches to change.
+    // Only merge fields initialized here, never an entire stale boot snapshot.
+    auto keys = snapshot.ChangedFields(latest_);
+    if (startup && snapshot.mic_noise_default_applied()) keys.insert("mic_noise_suppression");
     // Keep the full snapshot/diff baseline current even when only metadata or
     // other non-diff fields changed. Recovery also needs this latest snapshot.
     latest_ = snapshot;
     if (keys.empty()) return true;
     const auto now = std::chrono::steady_clock::now();
     if (pending_.empty() && !recovery_pending_) first_change_ = now;
-    pending_.insert(keys.begin(), keys.end());
+    for (const auto& key : keys) {
+        if (!startup) startup_defaults_.erase(key);
+        else if (!pending_.count(key)) startup_defaults_.insert(key);
+        pending_.insert(key);
+    }
     last_change_ = now;
     changed_.notify_one();
     return true;
@@ -116,7 +123,7 @@ void PreferencesWriter::Run() {
     unsigned failures = 0;
     for (;;) {
         Preferences snapshot;
-        std::set<std::string> keys;
+        std::set<std::string> keys, defaults;
         bool recover_corrupt;
         {
             std::unique_lock lock(mutex_);
@@ -139,6 +146,7 @@ void PreferencesWriter::Run() {
             snapshot = latest_;
             keys = std::move(pending_);
             pending_.clear();
+            defaults.swap(startup_defaults_);
             writing_ = keys;
             recover_corrupt = recovery_pending_ || failures >= 3;
             recovery_pending_ = false;
@@ -146,7 +154,7 @@ void PreferencesWriter::Run() {
         }
         bool saved = false;
         try {
-            saved = snapshot.SaveFields(path_, keys, recover_corrupt);
+            saved = snapshot.SaveFields(path_, keys, recover_corrupt, defaults);
         } catch (const std::exception& error) {
             if (Preferences::ShouldLogWarning(path_)) {
                 LVA_LOGW(kTag, "save exception: %s", error.what());
@@ -166,6 +174,10 @@ void PreferencesWriter::Run() {
             if (!saved) {
                 const auto now = std::chrono::steady_clock::now();
                 if (pending_.empty() && !recovery_pending_) first_change_ = last_change_ = now;
+                // An explicit edit queued during I/O takes precedence on retry.
+                for (const auto& key : defaults) {
+                    if (!pending_.count(key)) startup_defaults_.insert(key);
+                }
                 pending_.insert(keys.begin(), keys.end());
                 recovery_pending_ = recovery_pending_ || recover_corrupt;
                 retry_at_ = now + kRetryDelay;

@@ -371,19 +371,14 @@ Preferences Preferences::LoadFromFile(const std::filesystem::path& storage_path,
 }
 
 bool Preferences::SaveToFile(const std::filesystem::path& storage_path) const {
-    return Save(storage_path, nullptr, true);
+    return Save(storage_path, nullptr, true, {});
 }
 
 bool Preferences::SaveFields(const std::filesystem::path& storage_path,
-                             const std::set<std::string>& keys, bool recover_corrupt) const {
-    return (keys.empty() && !recover_corrupt) || Save(storage_path, &keys, recover_corrupt);
-}
-
-std::set<std::string> Preferences::AllFields() {
-    return {"active_wake_types", "active_wake_words", "volume", "thinking_sound", "mic_mute", "mic_noise_suppression",
-            "speech_boost_db",
-            "wake_word_1_sensitivity", "wake_word_2_sensitivity", "stop_word_sensitivity",
-            "continue_conversation_delay", "voice_backend", "tts_rate", "sendspin_enabled", "media_muted"};
+                             const std::set<std::string>& keys, bool recover_corrupt,
+                             const std::set<std::string>& startup_defaults) const {
+    return (keys.empty() && !recover_corrupt) ||
+           Save(storage_path, &keys, recover_corrupt, startup_defaults);
 }
 
 std::set<std::string> Preferences::ChangedFields(const Preferences& previous) const {
@@ -411,7 +406,8 @@ std::set<std::string> Preferences::ChangedFields(const Preferences& previous) co
 }
 
 bool Preferences::Save(const std::filesystem::path& storage_path,
-                       const std::set<std::string>* keys, bool recover_corrupt) const {
+                       const std::set<std::string>* keys, bool recover_corrupt,
+                       const std::set<std::string>& startup_defaults) const {
     std::error_code ec;
     if (storage_path.has_parent_path()) {
         std::filesystem::create_directories(storage_path.parent_path(), ec);
@@ -479,7 +475,24 @@ bool Preferences::Save(const std::filesystem::path& storage_path,
     if (!write_all) {
         auto updated = obj;
         ApplyToJson(*this, updated);
+        // Compare against the original boot JSON while holding the file lock.
+        // A model selection and its parallel type list must migrate together.
+        auto initial = nlohmann::json::object();
+        if (!startup_defaults.empty() && !raw_data_text_.empty())
+            initial = nlohmann::json::parse(raw_data_text_);
+        const auto changed_on_disk = [&](const std::string& key) {
+            const auto before = initial.find(key);
+            const auto now = obj.find(key);
+            if (before == initial.end()) return now != obj.end();
+            return now == obj.end() || *before != *now;
+        };
+        const bool selection_changed = !startup_defaults.empty() &&
+            (changed_on_disk("active_wake_words") || changed_on_disk("active_wake_types"));
         for (const auto& key : *keys) {
+            if (startup_defaults.count(key)) {
+                if (selection_changed && (key == "active_wake_words" || key == "active_wake_types")) continue;
+                if (changed_on_disk(key)) continue;
+            }
             if (updated.contains(key)) obj[key] = updated[key];
             else obj.erase(key);
         }

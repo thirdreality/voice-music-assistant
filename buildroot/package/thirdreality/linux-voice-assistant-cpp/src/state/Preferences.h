@@ -69,13 +69,14 @@ class Preferences {
     // Empty keys means no changes. Merge only selected fields into the latest
     // on-disk JSON, preserving changes made by external tools to other fields.
     bool SaveFields(const std::filesystem::path& storage_path,
-                    const std::set<std::string>& keys, bool recover_corrupt = false) const;
+                    const std::set<std::string>& keys, bool recover_corrupt = false,
+                    const std::set<std::string>& startup_defaults = {}) const;
     std::set<std::string> ChangedFields(const Preferences& previous) const;
-    static std::set<std::string> AllFields();
 
    private:
     bool Save(const std::filesystem::path& storage_path,
-              const std::set<std::string>* keys, bool recover_corrupt) const;
+              const std::set<std::string>* keys, bool recover_corrupt,
+              const std::set<std::string>& startup_defaults) const;
     Format format_ = Format::kPreferences;
     // Load metadata only; not persisted or included in ChangedFields().
     bool mic_noise_default_applied_ = true;

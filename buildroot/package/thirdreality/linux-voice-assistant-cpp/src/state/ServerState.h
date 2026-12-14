@@ -96,8 +96,11 @@ class ServerState {
 
     // True acknowledges queuing, not durable persistence. The worker reports
     // write failures and retries; StopPreferencesWriter flushes on exit.
-    bool SavePreferences(bool force = false) {
-        return preferences_writer_.Queue(preferences, force);
+    bool SavePreferences() {
+        return preferences_writer_.Queue(preferences, false);
+    }
+    bool SaveStartupDefaults() {
+        return preferences_writer_.Queue(preferences, true);
     }
     bool RequestPreferencesRecovery() {
         return preferences_writer_.Recover(preferences);

@@ -147,8 +147,7 @@ bool Application::SetupAudio() {
     if (!cap_opts.afe) audio_capture->AddLinearWakeTap(*linear_wake_ring);
     if (local_stt_ring) audio_capture->AddTap(*local_stt_ring);
 
-    // Set when a first-boot default is filled in, so sound.json is saved
-    // once with every setting.
+    // Missing noise settings need saving even if their default value is unchanged.
     const bool mic_noise_default_applied = state.preferences.mic_noise_default_applied();
     prefs_dirty = preferences_corrupt || mic_noise_default_applied;
     if (mic_noise_default_applied) {

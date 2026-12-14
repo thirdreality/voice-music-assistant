@@ -9,6 +9,7 @@
 #include "audio/OpenWakeWord.h"
 #include "audio/PcmRingBuffer.h"
 #include "state/Preferences.h"
+#include "state/PreferencesWriter.h"
 
 using namespace lva;
 
@@ -16,8 +17,47 @@ static void Check(bool ok, const char* reason) {
     if (!ok) { std::cerr << reason << std::endl; std::exit(1); }
 }
 
+static void TestStartupMerge(const std::filesystem::path& path) {
+    std::ofstream(path) << R"({"mic_mute":1,"speech_boost_db":6})";
+    auto prefs = state::Preferences::LoadFromFile(path);
+    state::PreferencesWriter writer;
+    Check(writer.Start(path, prefs), "start settings writer");
+    // Hardware switches and the HA client may save while models are loading.
+    std::ofstream(path) << R"({"mic_mute":0,"speech_boost_db":3,"media_muted":true})";
+    prefs.stop_word_sensitivity = .7;
+    Check(writer.Queue(prefs, true) && writer.Stop(), "flush startup settings");
+    auto saved = state::Preferences::LoadFromFile(path);
+    Check(saved.is_mic_muted() && saved.media_muted && saved.speech_boost_db == 3,
+          "startup overwrote external edits");
+    Check(!saved.mic_noise_default_applied() && saved.stop_word_sensitivity == .7,
+          "missing startup defaults");
+    for (bool explicit_edit : {false, true}) {
+        std::ofstream(path) << R"({"active_wake_words":["old"]})";
+        auto boot = state::Preferences::LoadFromFile(path);
+        Check(writer.Start(path, boot), "restart writer");
+        boot.active_wake_types = std::vector<std::string>{"micro"};
+        boot.stop_word_sensitivity = .7;
+        std::ofstream(path) << R"({"active_wake_words":["new"],"mic_noise_suppression":4,"stop_word_sensitivity":0.94})";
+        Check(writer.Queue(boot, true), "queue boot defaults");
+        if (explicit_edit) {
+            boot.stop_word_sensitivity = .83;
+            Check(writer.Queue(boot, false), "queue user edit");
+        }
+        Check(writer.Stop(), "flush boot race");
+        auto merged = state::Preferences::LoadFromFile(path);
+        Check(merged.mic_noise_suppression == 4 && !merged.active_wake_types &&
+              merged.active_wake_words.at(0) == "new", "stale boot defaults replaced external settings");
+        Check(merged.stop_word_sensitivity == (explicit_edit ? .83 : .94), "wrong same-field winner");
+    }
+    auto edited = saved;
+    edited.speech_boost_db = 9;
+    Check(edited.SaveFields(path, edited.ChangedFields(saved)), "save boost");
+    Check(state::Preferences::LoadFromFile(path).speech_boost_db == 9, "boost lost on restart");
+}
+
 int main(int argc, char** argv) {
     Check(argc == 3, "supply the packaged wakeword directory and a temporary preference path");
+    TestStartupMerge(argv[2]);
     const std::filesystem::path models = argv[1];
     const auto dir = models / "microwakeword";
     audio::PcmRingBuffer input(1024), linear(1024);

@@ -18,7 +18,7 @@ class PreferencesWriter {
    public:
     ~PreferencesWriter();
     bool Start(std::filesystem::path path, const Preferences& initial);
-    bool Queue(const Preferences& snapshot, bool force);
+    bool Queue(const Preferences& snapshot, bool startup);
     // Recheck disk before recovery; do not manufacture dirty fields from a
     // fallback/default snapshot if an external writer has already repaired it.
     bool Recover(const Preferences& snapshot);
@@ -40,6 +40,7 @@ class PreferencesWriter {
     std::filesystem::path path_;
     Preferences latest_;
     std::set<std::string> pending_;
+    std::set<std::string> startup_defaults_;  // Subset of pending_ with no explicit edit.
     std::set<std::string> writing_;
     std::chrono::steady_clock::time_point first_change_{};
     std::chrono::steady_clock::time_point last_change_{};
