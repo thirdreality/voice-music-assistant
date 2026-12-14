@@ -14,6 +14,7 @@
 | --- | --- | --- |
 | #35、#5、#32 | 固件自带回放工具跑完 288 组。唤醒、增强、原始共 864 份输出与本地 QEMU 逐字节一致。201,600 帧中处理超过 10 ms 的帧为 0，最大 9.622 ms | 回放计时不含实际声学采集与网络传输。尚未验证真实远场或 xAI STT |
 | #37 | 真实 HA 本地 Whisper 对两次合成问时均完整转写，每次 1 个管线、1 个回答，无循环。0 / 6 dB 时，HA 的 VAD 结束到 STT 返回分别为 2440.86 / 2459.53 ms，STT 返回到意图启动为 0.41 / 0.42 ms。板端 debug 分段日志可读 | 每档仅 1 次，不足以评价增益对准确率或时延的影响 |
+| #36 | 正式服务通过 HA 在 Alexa 和 Okay Nabu 之间切换 12 次，PID 未变，切换后采集均在线，切换前后模型映射各 4、文件描述符各 36，RSS 从 21,876 增至 22,452 KiB。另用板上测试程序切换 1,000 次，退出模型作用域后残留映射为 0 | 仍需长时间待机并区分整机与进程重启 |
 
 语音与播放测试使用板上原版程序临时切换至隔离的 PulseAudio 虚拟输入、输出，测试音量 10%。合成口令为 “Okay Nabu, what time is it”。测试后已恢复默认 ALSA 服务、Okay Nabu、麦克风开启、原音量 50% 和全部 6 个设置的默认值。HA 与 MA 均空闲，无残余定时器。对真实 ALSA 四通道 16 kHz 采集连续抽样 300 次，全部为 RUNNING，应用读指针持续推进，观测的最大可读积压为 320 帧（20 ms，缓冲容量 500 ms）。未保存办公室录音。短时抽样无法证明长期零丢帧。
 
@@ -27,6 +28,7 @@
 | --- | --- | --- | --- | --- |
 | 1 | P0 | [#35](https://github.com/thirdreality/voice-music-assistant/issues/35)、[#5](https://github.com/thirdreality/voice-music-assistant/issues/5)、[#32](https://github.com/thirdreality/voice-music-assistant/issues/32) | 已加可选补偿，实机转写待测 | 区分全零、弱语音和选路差异，拿到同一命令的分段录音指标 |
 | 2 | P1 | [#37](https://github.com/thirdreality/voice-music-assistant/issues/37) | 已加分段计时，识别耗时待实测 | 分离上传尾部、VAD、识别和意图耗时 |
+| 3 | P0 | [#36](https://github.com/thirdreality/voice-music-assistant/issues/36) | 换模及采集恢复通过，待长稳 | 分开跟踪进程崩溃与整机重启 |
 | 8 | P2 | [PR #29](https://github.com/thirdreality/voice-music-assistant/pull/29) | 按要求暂缓，未纳入本轮 | 物理按键单次反馈，连续按键不叠音 |
 
 ### 1. 远场 STT 与全零音频
@@ -73,6 +75,15 @@
 - 同一时钟内计算分段耗时，冷启动与热运行分开。报告样本数、p50、p95 和空转写次数。确认瓶颈后再决定是否改设备端 VAD 或停流逻辑。
 
 **离线复测。** 仅在 debug 级别打印最近一次音频入队到 VAD_END、VAD_END 到 STT_END、STT_END 到 INTENT_START 的设备端间隔。每轮新请求和连续对话重新计时，缺失事件不补造时长。首段包含回调和传输影响，无法凭它推断 HA 收到末包的精确时刻。[turn_preemption.cpp](../buildroot/package/thirdreality/linux-voice-assistant-cpp/test/turn_preemption.cpp) 覆盖重复 VAD_END、等待转写期间无后续音频上传及单次收尾。未调整 VAD 或超时，尚无提速结论。
+
+### 3. 区分进程崩溃和整机重启
+
+已有 `2a9728f24`、`308512041` 和[专项记录](issue-36-offline.md)。模型切换 1,000 轮无残留映射，仍不能排除固定模型待机崩溃。[另一台设备的报告](https://github.com/thirdreality/voice-music-assistant/issues/36#issuecomment-7661008525)同时出现进程段错误与带有内核异常标记的重启，缺少完整内核栈。
+
+- 固定 Alexa 和 Hey Home Assistant 分别待机，另做换模、播放打断和采集中断恢复。记录启动标识、运行时间、PID、RSS、文件描述符、采集丢帧和崩溃文件。
+- 进程重启查退出原因及回溯，整机复位查上次内核记录、看门狗与供电证据。加速压力测试和至少 72 小时自然运行分开报告。未抓到原故障前保留开放。
+
+**离线复测。** 按[离线测试步骤](issue-36-offline.md)完成 1,000 次换模，残留模型映射为 0，崩溃采集测试 5 项通过。采集恢复脚本改为编译工作区 tr-afe，以免链接旧静态库。ALSA 故障注入、本地 STT 停滞、PulseAudio 重连及 7 个麦克风隐私边界均通过。未复现整机复位，未新增看门狗或重启策略，仍需独立完成 72 小时观察。
 
 ### 8. 按键提示音（暂缓）
 

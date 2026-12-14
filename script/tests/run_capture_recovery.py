@@ -8,6 +8,7 @@ import time
 
 root = Path(__file__).resolve().parents[2]
 src = root / "buildroot/package/thirdreality/linux-voice-assistant-cpp/src"
+afe = root / "buildroot/package/thirdreality/tr-afe"
 host = root / "output/3reality_trspk/host"
 sysroot = host / "aarch64-buildroot-linux-gnu/sysroot"
 sources = ["tools/capture_recovery_test", "audio/AudioCapture", "audio/AfeTestCapture",
@@ -22,7 +23,8 @@ with tempfile.TemporaryDirectory(prefix="lva-capture-") as tmp:
                     *(src / (name + ".cpp") for name in sources),
                     "-Wl,--wrap=snd_pcm_open,--wrap=snd_pcm_close,--wrap=snd_pcm_readi",
                     "-Wl,--wrap=pa_mainloop_iterate,--wrap=pa_stream_peek,--wrap=pa_stream_drop",
-                    "-ltr_afe", "-lwebrtc-audio-processing-1", "-lpulse", "-lasound",
+                    "-I", afe / "include", *sorted((afe / "src").glob("*.cpp")),
+                    "-lwebrtc-audio-processing-1", "-lpulse", "-lasound",
                     "-o", binary], check=True)
     run = ["qemu-aarch64-static", "-L", sysroot, binary]
     alsa_config = tmp / "alsa.conf"

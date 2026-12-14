@@ -24,6 +24,7 @@ def main():
     args = parser.parse_args()
     build = args.build.resolve()
     source = package / "src"
+    afe = package.parent / "tr-afe"
     built_source = build / "src"
     changed = {old.resolve() for old in built_source.rglob("*") if old.is_file()
                and (not (new := source / old.relative_to(built_source)).exists()
@@ -41,7 +42,7 @@ def main():
             link = shlex.split((target / "link.txt").read_text())
             compiler = link[0]
             sysroot_flag = next(arg for arg in link if arg.startswith("--sysroot="))
-            includes = ["-I" + str(source), *shlex.split(flags["CXX_INCLUDES"])]
+            includes = ["-I" + str(afe / "include"), "-I" + str(source), *shlex.split(flags["CXX_INCLUDES"])]
             compile_args = [compiler, sysroot_flag, *shlex.split(flags["CXX_DEFINES"]),
                             *includes, *shlex.split(flags["CXX_FLAGS"])]
             commands = []
@@ -55,7 +56,8 @@ def main():
                 else:
                     depfile = obj.with_suffix(".o.d")
                     deps = shlex.split(depfile.read_text().replace("\\\n", " ").partition(":")[2])
-                    if not changed.intersection(Path(dep) for dep in deps) and all(
+                    uses_afe = any("/tr_afe/" in dep for dep in deps)
+                    if not uses_afe and not changed.intersection(Path(dep) for dep in deps) and all(
                         Path(dep).stat().st_mtime_ns <= obj.stat().st_mtime_ns
                         for dep in deps if dep.startswith(str(built_source) + "/")
                     ):
@@ -65,6 +67,16 @@ def main():
                 replacement.parent.mkdir(parents=True, exist_ok=True)
                 commands.append([*compile_args, "-c", str(src), "-o", str(replacement)])
                 link[index] = str(replacement)
+            # Match the local capture sources even before Buildroot restages tr-afe.
+            for index, arg in enumerate(link):
+                if arg.endswith("/libtr_afe.a") or arg == "-ltr_afe":
+                    objects = []
+                    for src in sorted((afe / "src").glob("*.cpp")):
+                        obj = tmp / (src.stem + ".o")
+                        commands.append([*compile_args, "-c", str(src), "-o", str(obj)])
+                        objects.append(str(obj))
+                    link[index:index + 1] = objects
+                    break
             with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
                 list(pool.map(lambda cmd: subprocess.run(cmd, cwd=build, check=True), commands))
             link[link.index("-o") + 1] = str(binary)
