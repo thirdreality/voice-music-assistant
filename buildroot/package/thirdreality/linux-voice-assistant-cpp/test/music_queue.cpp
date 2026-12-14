@@ -109,13 +109,14 @@ void CheckCapabilities(Queue& q) {
           == proto::ParseStatus::kOk && parsed.msg_type_id == proto::kIdHelloResponse, "hello response");
     HelloResponse hello;
     Check(hello.ParseFromArray(parsed.payload.data(), parsed.payload.size()) &&
-          hello.api_version_major() == 1 && hello.api_version_minor() == 11, "API version");
-    q.media.OnListEntities([](auto type, const auto& message) {
+          hello.api_version_major() == 1 && hello.api_version_minor() >= 11, "media feature API version");
+    q.media.OnListEntities([&hello](auto type, const auto& message) {
         const auto& info = static_cast<const ListEntitiesMediaPlayerResponse&>(message);
         const unsigned legacy = 1 | 4 | 8 | 512 | 4096 | 16384 | 131072 | 1048576;
         Check(type == proto::kIdListEntitiesMediaPlayerResponse && info.supports_pause() &&
               info.feature_flags() == (legacy | (1u << 21)), "media feature flags");
-        std::printf("native_api=1.11 media_flags=%u\n", info.feature_flags());
+        std::printf("native_api=%u.%u media_flags=%u\n", hello.api_version_major(),
+                    hello.api_version_minor(), info.feature_flags());
     });
 }
 }  // namespace

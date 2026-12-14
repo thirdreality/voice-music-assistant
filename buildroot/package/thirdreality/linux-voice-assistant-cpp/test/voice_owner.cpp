@@ -30,12 +30,18 @@ static sockaddr_in TestAddress() {
 struct Peer {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     unsigned configs = 0, rejected = 0, completed = 0, states = 0;
-    explicit Peer(sockaddr_in addr) {
+    ::HelloResponse hello;
+    ::DeviceInfoResponse info;
+    ::DeviceCapabilitiesResponse capabilities;
+    unsigned capability_replies = 0;
+    explicit Peer(sockaddr_in addr, bool login = true) {
         Check(connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0, "connect");
         timeval timeout{3, 0};
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-        Send(proto::kIdAuthenticationRequest, ::AuthenticationRequest{});
-        Barrier();
+        if (login) {
+            Send(proto::kIdAuthenticationRequest, ::AuthenticationRequest{});
+            Barrier();
+        }
     }
     ~Peer() { if(fd >= 0) close(fd); }
     void Disconnect() { close(fd); fd = -1; }
@@ -57,6 +63,14 @@ struct Peer {
             std::size_t used = 0;
             while (proto::ParseFrame(data,frame,used) == proto::ParseStatus::kOk) {
                 if (frame.msg_type_id == proto::kIdPingResponse) return counts;
+                if (frame.msg_type_id == proto::kIdHelloResponse)
+                    Check(hello.ParseFromArray(frame.payload.data(), frame.payload.size()), "hello parse");
+                if (frame.msg_type_id == proto::kIdDeviceInfoResponse)
+                    Check(info.ParseFromArray(frame.payload.data(), frame.payload.size()), "device info parse");
+                if (frame.msg_type_id == proto::kIdDeviceCapabilitiesResponse) {
+                    Check(capabilities.ParseFromArray(frame.payload.data(), frame.payload.size()), "capabilities parse");
+                    ++capability_replies;
+                }
                 if (frame.msg_type_id == proto::kIdVoiceAssistantAudio) ++counts.first;
                 if (frame.msg_type_id == proto::kIdHomeassistantActionRequest) ++counts.second;
                 if (frame.msg_type_id == proto::kIdVoiceAssistantConfigurationResponse) {
@@ -91,7 +105,44 @@ struct Peer {
     }
 };
 
+static void CheckCapabilities(const char* backend, bool questions) {
+    Check(::DeviceCapabilitiesRequest::descriptor()->options().GetExtension(::id)
+              == proto::kIdDeviceCapabilitiesRequest &&
+          ::DeviceCapabilitiesResponse::descriptor()->options().GetExtension(::id)
+              == proto::kIdDeviceCapabilitiesResponse, "capability message IDs");
+    auto addr = TestAddress();
+    state::ServerState state;
+    state.preferences.voice_backend = backend;
+    proto::ApiServer api(state, {.bind_address="127.0.0.1", .port=ntohs(addr.sin_port)});
+    Check(api.Start(), "capabilities API start");
+    std::thread loop([&]{api.Run();});
+    try {
+        Peer client(addr, false);
+        client.Send(proto::kIdHelloRequest, ::HelloRequest{});
+        client.Send(proto::kIdDeviceInfoRequest, ::DeviceInfoRequest{});
+        client.Send(proto::kIdDeviceCapabilitiesRequest, ::DeviceCapabilitiesRequest{});
+        client.Barrier();
+        Check(client.hello.api_version_major() == 1 && client.hello.api_version_minor() == 15,
+              "Native API version");
+        Check(client.capability_replies == 0, "capabilities sent before login");
+        // Voice, API audio, timers, announce, dual audio, wake prefix, optional questions.
+        const unsigned expected = 1 | 4 | 8 | 16 | 64 | 128 | (questions ? 32 : 0);
+        Check(client.info.voice_assistant_feature_flags() == expected, "legacy voice flags");
+        client.Send(proto::kIdAuthenticationRequest, ::AuthenticationRequest{});
+        client.Send(proto::kIdDeviceCapabilitiesRequest, ::DeviceCapabilitiesRequest{});
+        client.Barrier();
+        Check(client.capability_replies == 1 &&
+              client.capabilities.voice_assistant().feature_flags() == expected, "API 1.15 voice flags");
+        Check(!client.capabilities.sendspin().feature_flags() && !client.capabilities.wizard().configured(),
+              "unsupported pairing or wizard advertised");
+    } catch (...) { api.Stop(); loop.join(); throw; }
+    api.Stop(); loop.join();
+}
+
 int main() {
+    CheckCapabilities("ha", true);
+    CheckCapabilities("local", false);
+    CheckCapabilities("local_ha_questions", true);
     auto addr = TestAddress();
     state::ServerState state;
     proto::ApiServer api(state, {.bind_address="127.0.0.1", .port=ntohs(addr.sin_port)});

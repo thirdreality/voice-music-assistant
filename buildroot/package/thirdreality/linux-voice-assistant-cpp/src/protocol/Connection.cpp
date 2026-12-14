@@ -26,7 +26,7 @@ namespace {
 constexpr const char* kTag = "conn";
 
 constexpr std::uint32_t kApiVersionMajor = 1;
-constexpr std::uint32_t kApiVersionMinor = 11;  // Explicit media-player feature flags, including enqueue.
+constexpr std::uint32_t kApiVersionMinor = 15;  // DeviceCapabilities RPC.
 
 constexpr std::size_t kMaxReadBufferBytes = 1u * 1024u * 1024u;
 constexpr std::size_t kMaxWriteBufferBytes = 512u * 1024u;
@@ -36,6 +36,21 @@ constexpr std::chrono::minutes kTimeRetryIntervals[] = {
     std::chrono::minutes(1), std::chrono::minutes(5), std::chrono::minutes(15)};
 constexpr auto kTimeRefreshInterval = std::chrono::hours(1);
 constexpr auto kMaxTimeResponseAge = std::chrono::seconds(5);
+
+// aioesphomeapi VoiceAssistantFeature. Older clients read DeviceInfo while
+// API 1.15 clients can also request DeviceCapabilities. Keep both in sync.
+std::uint32_t VoiceFeatureFlags(const state::ServerState& state) {
+    constexpr std::uint32_t kVoiceAssistant = 1u << 0;
+    constexpr std::uint32_t kApiAudio = 1u << 2;
+    constexpr std::uint32_t kTimers = 1u << 3;
+    constexpr std::uint32_t kAnnounce = 1u << 4;
+    constexpr std::uint32_t kStartConversation = 1u << 5;
+    constexpr std::uint32_t kMultiChannelAudio = 1u << 6;
+    constexpr std::uint32_t kWakeWordAudio = 1u << 7;
+    return kVoiceAssistant | kApiAudio | kTimers | kAnnounce |
+           kMultiChannelAudio | kWakeWordAudio |
+           (state.AllowsHaQuestionAudio() ? kStartConversation : 0u);
+}
 
 }  // namespace
 
@@ -250,14 +265,15 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
             resp.set_manufacturer("ThirdReality");
             resp.set_model("Linux Voice Assistant");
 
-            constexpr std::uint32_t kMultiChannelAudio = 1u << 6;
-            constexpr std::uint32_t kWakeWordAudio = 1u << 7;
-            constexpr std::uint32_t kVoiceFeatureFlags =
-                (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4) |
-                kMultiChannelAudio | kWakeWordAudio;
-            resp.set_voice_assistant_feature_flags(kVoiceFeatureFlags |
-                (state_.AllowsHaQuestionAudio() ? (1u << 5) : 0u));
+            resp.set_voice_assistant_feature_flags(VoiceFeatureFlags(state_));
+            return Send(resp);
+        }
 
+        case kIdDeviceCapabilitiesRequest: {
+            if (!authenticated_) return true;
+            ::DeviceCapabilitiesResponse resp;
+            resp.mutable_voice_assistant()->set_feature_flags(VoiceFeatureFlags(state_));
+            // Sendspin playback alone does not provide encrypted pairing tokens.
             return Send(resp);
         }
 

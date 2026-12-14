@@ -16,6 +16,8 @@ class PingRequest;
 class PingResponse;
 class DeviceInfoRequest;
 class DeviceInfoResponse;
+class DeviceCapabilitiesRequest;
+class DeviceCapabilitiesResponse;
 class ListEntitiesRequest;
 class ListEntitiesDoneResponse;
 class SubscribeStatesRequest;
@@ -75,6 +77,8 @@ LVA_DECLARE_MESSAGE_ID(::PingRequest,            kIdPingRequest)
 LVA_DECLARE_MESSAGE_ID(::PingResponse,           kIdPingResponse)
 LVA_DECLARE_MESSAGE_ID(::DeviceInfoRequest,      kIdDeviceInfoRequest)
 LVA_DECLARE_MESSAGE_ID(::DeviceInfoResponse,     kIdDeviceInfoResponse)
+LVA_DECLARE_MESSAGE_ID(::DeviceCapabilitiesRequest,  kIdDeviceCapabilitiesRequest)
+LVA_DECLARE_MESSAGE_ID(::DeviceCapabilitiesResponse, kIdDeviceCapabilitiesResponse)
 
 LVA_DECLARE_MESSAGE_ID(::ListEntitiesRequest,                   kIdListEntitiesRequest)
 LVA_DECLARE_MESSAGE_ID(::ListEntitiesDoneResponse,              kIdListEntitiesDoneResponse)

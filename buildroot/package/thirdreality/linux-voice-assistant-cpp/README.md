@@ -7,8 +7,8 @@ aarch64, Buildroot).
 
 ## Features
 
-- ESPHome native API server (TCP 6053, plain-text framing, protobuf) and
-  mDNS discovery (`_esphomelib._tcp`)
+- ESPHome native API 1.15 server (TCP 6053, plain-text framing, protobuf)
+  with voice capability discovery and mDNS (`_esphomelib._tcp`)
 - Voice satellite: wake word -> STT -> intent -> TTS, timers, continued
   conversation. STT/TTS run in HA by default or on the device (see
   "Local voice backend")
@@ -179,7 +179,7 @@ The wake-word model directory is derived from `--wakeword-type`:
 
 ```
 proto/                      Vendored api.proto + api_options.proto
-                            (aioesphomeapi v42.7.0)
+                            (aioesphomeapi v46.34.0)
 src/main.cpp                Process entry point and allocator setup
 src/app/                    Application ownership/lifecycle, CLI options,
                             entity registration, audio/voice/wake setup,

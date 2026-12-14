@@ -15,6 +15,8 @@ inline constexpr std::uint32_t kIdPingRequest                           = 7;
 inline constexpr std::uint32_t kIdPingResponse                          = 8;
 inline constexpr std::uint32_t kIdDeviceInfoRequest                     = 9;
 inline constexpr std::uint32_t kIdDeviceInfoResponse                    = 10;
+inline constexpr std::uint32_t kIdDeviceCapabilitiesRequest             = 149;
+inline constexpr std::uint32_t kIdDeviceCapabilitiesResponse            = 150;
 
 inline constexpr std::uint32_t kIdListEntitiesRequest                   = 11;
 inline constexpr std::uint32_t kIdListEntitiesDoneResponse              = 19;

@@ -7,9 +7,9 @@ ESPHome devices over TCP port 6053.
 
 ## Pinned version
 
-- Source: `python-aioesphomeapi` Buildroot package, `PYTHON_AIOESPHOMEAPI_VERSION = v42.7.0`
-- Upstream tag: https://github.com/esphome/aioesphomeapi/releases/tag/v42.7.0
-- Path in upstream: `aioesphomeapi/api.proto`, `aioesphomeapi/api_options.proto`
+The two files are unmodified copies from
+[aioesphomeapi v46.34.0](https://github.com/esphome/aioesphomeapi/tree/102a754f276bca92eda73a5d62bd460475a698df/aioesphomeapi)
+at commit `102a754f276bca92eda73a5d62bd460475a698df`.
 
 We vendor these files (rather than depending on the Python package's
 download dir) so the C++ package builds independently of which Python
@@ -18,22 +18,27 @@ contract to a known commit even when the Python package version moves.
 
 ## Files
 
-- `api.proto` — message and service definitions (proto3, ~2,488 lines).
-- `api_options.proto` — custom options that decorate messages/methods
-  with their wire ID, source side, etc. (proto2, ~93 lines, only consumed
-  by `protoc` at build time).
+- `api.proto` contains the proto3 message and service definitions.
+- `api_options.proto` defines the proto2 options for message IDs and other
+  protocol metadata.
+
+The C++ server advertises Native API 1.15. It reports voice features through
+`DeviceCapabilitiesResponse.voice_assistant` and keeps the same flags in
+`DeviceInfoResponse` for older clients. Only implemented features are advertised.
 
 ## When to bump
 
 Bump these only when we deliberately want a newer ESPHome wire-protocol
 revision. After any update:
 
-1. Re-run the message-id table generator described in
-   `src/protocol/proto_ids.h` to regenerate the hand-extracted ID
-   constants.
-2. Re-run the host-side framing tests.
-3. Note the new upstream commit in this README.
+1. Compare the `option (id)` values with `src/protocol/proto_ids.h` and
+   update the message registry and handlers for any newly supported RPCs.
+2. Rebuild the C++ package to regenerate the protobuf sources, then run
+   `python3 test/run_target_test.py test/voice_owner.cpp` and
+   `python3 test/run_target_test.py test/music_queue.cpp` from the package directory.
+3. Record the upstream commit here and the version in the package README
+   and third-party notices.
 
 ## License
 
-Apache-2.0. Same license as our project, no compatibility issues.
+MIT. See [the upstream notice](../THIRD_PARTY_NOTICES.md#aioesphomeapi).

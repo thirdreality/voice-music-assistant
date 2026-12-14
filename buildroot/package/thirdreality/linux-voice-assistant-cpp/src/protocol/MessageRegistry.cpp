@@ -14,6 +14,8 @@ std::string_view MessageName(std::uint32_t id) noexcept {
         case kIdPingResponse:                          return "PingResponse";
         case kIdDeviceInfoRequest:                     return "DeviceInfoRequest";
         case kIdDeviceInfoResponse:                    return "DeviceInfoResponse";
+        case kIdDeviceCapabilitiesRequest:             return "DeviceCapabilitiesRequest";
+        case kIdDeviceCapabilitiesResponse:            return "DeviceCapabilitiesResponse";
 
         case kIdListEntitiesRequest:                   return "ListEntitiesRequest";
         case kIdListEntitiesDoneResponse:              return "ListEntitiesDoneResponse";

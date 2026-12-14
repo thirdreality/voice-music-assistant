@@ -20,7 +20,7 @@ Installed on the device as
 | whisper.cpp + ggml (STT) | `0c7be696371069e0baa2515ed7aa08d5a5473aa6` + `lva-whisper-memory.patch` | MIT | `third_party/whisper.cpp/LICENSE` |
 | TFLite Micro microfrontend (wake-word features) | via `OHF-Voice/pymicro-features` v2.0.2 | Apache-2.0 | `third_party/microfrontend/LICENSE` |
 | kissfft, (c) 2003-2010 Mark Borgerding | via `OHF-Voice/pymicro-features` v2.0.2 | BSD-3-Clause | `third_party/microfrontend/LICENSE.kissfft` |
-| ESPHome native API `.proto` | aioesphomeapi v42.7.0 | MIT | upstream repository |
+| ESPHome native API `.proto` | aioesphomeapi v46.34.0 | MIT | See below |
 | sendspin-cpp (Sendspin player, static) | `Sendspin/sendspin-cpp` v0.10.0 | Apache-2.0 | `LICENSE` in the sendspin-cpp package |
 | micro-flac, micro-opus, micro-ogg-demuxer (via sendspin-cpp) | pinned in `sendspin-cpp.mk` | Apache-2.0 | sendspin-cpp package `third_party/` |
 | Opus codec (via micro-opus) | `xiph/opus@22244de` | BSD-3-Clause | sendspin-cpp package `third_party/micro-opus/lib/opus/COPYING` |
@@ -42,3 +42,27 @@ Installed on the device as
 
 Licence texts installed next to this file: `GPL-3.0.txt`,
 `MIT-whisper.cpp.txt`, `Apache-2.0.txt`, `BSD-3-Clause-kissfft.txt`.
+
+## aioesphomeapi
+
+MIT License
+
+Copyright (c) 2018 Otto Winter
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
