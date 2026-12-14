@@ -4,7 +4,28 @@
 #undef SendspinHub
 #include <stdexcept>
 
+static void CheckPauseState() {
+    lva::sendspin::PauseState state;
+    state.StreamEnded(10);
+    if (state.Paused()) throw std::runtime_error("ordinary end reported as pause");
+    state.Requested(100);
+    if (state.Paused()) throw std::runtime_error("pause before stream stopped");
+    state.StreamEnded(250'000);
+    if (!state.Paused()) throw std::runtime_error("pause lost at stream end");
+    state.Reset();
+    if (state.Paused()) throw std::runtime_error("pause survived a reset");
+    state.Requested(300'000);
+    state.Reset();
+    state.StreamEnded(400'000);
+    if (state.Paused()) throw std::runtime_error("superseded pause retained");
+    state.Requested(500'000);
+    state.StreamEnded(6'000'000);
+    if (state.Paused()) throw std::runtime_error("old pause affected a later stop");
+    std::puts("PASS Sendspin pause, ordinary end, reset and expired request");
+}
+
 int main(int argc, char** argv) {
+    CheckPauseState();
     // An unavailable local socket gives deterministic zero writable frames.
     const bool live = argc == 2;
     setenv("PULSE_SERVER", live ? argv[1] : "unix:/dev/null/lva-test", 1);

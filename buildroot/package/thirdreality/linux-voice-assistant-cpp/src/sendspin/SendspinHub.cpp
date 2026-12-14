@@ -57,6 +57,23 @@ constexpr bool kUnpairedAccess = true;
 // seconds late, so do not resume before.
 constexpr std::int64_t kLeaveGraceUs = 15'000'000;
 
+// Sendspin reports STOPPED for both stop and pause. Only correlate an
+// imminent stream end with a pause command accepted from this speaker.
+class PauseState {
+   public:
+    void Requested(std::int64_t now_us) { deadline_us_ = now_us + 5'000'000; }
+    void StreamEnded(std::int64_t now_us) {
+        paused_ = deadline_us_ != 0 && now_us <= deadline_us_;
+        deadline_us_ = 0;
+    }
+    bool Paused() const { return paused_; }
+    void Reset() { *this = {}; }
+
+   private:
+    std::int64_t deadline_us_ = 0;
+    bool paused_ = false;
+};
+
 constexpr const char* kSendspinConf     = "/data/conf/sendspin.json";
 constexpr const char* kSendspinStateDir = "/data/conf/sendspin-state";
 constexpr const char* kSoundLockPath    = "/tmp/sound_config.lock";
@@ -1012,6 +1029,7 @@ struct SendspinHub::Impl : public PlayerRoleListener,
     std::int64_t left_at_us = 0;
     bool reactivate_pending = false;
     bool group_playing = false;
+    PauseState pause;
     int last_controller_volume = -1;
     std::string last_track;
     std::int64_t last_command_failure_us = 0;
@@ -1026,9 +1044,16 @@ struct SendspinHub::Impl : public PlayerRoleListener,
 #endif
 
     void SetActive(bool value) {
+        if (value) pause.Reset();
         if (active.exchange(value, std::memory_order_acq_rel) == value) return;
         LVA_LOGI(kTag, "stream %s", value ? "active" : "inactive");
         if (callbacks.on_active_changed) callbacks.on_active_changed(value);
+    }
+
+    void ClearPause() {
+        const bool changed = pause.Paused();
+        pause.Reset();
+        if (changed && callbacks.on_active_changed) callbacks.on_active_changed(false);
     }
 
 #ifdef LVA_DIAG_LOG
@@ -1067,17 +1092,18 @@ struct SendspinHub::Impl : public PlayerRoleListener,
     }
 #endif
 
-    void SendCommand(SendspinControllerCommand command, const char* name) {
-        if (controller == nullptr) return;
+    bool SendCommand(SendspinControllerCommand command, const char* name) {
+        if (controller == nullptr) return false;
         if (controller->send_command({.command = command})) {
             LVA_LOGI(kTag, "controller %s", name);
-            return;
+            return true;
         }
         const std::int64_t now = NowUs();
         if (now - last_command_failure_us >= 5000000) {
             last_command_failure_us = now;
             LVA_LOGW(kTag, "controller command rejected: %s", name);
         }
+        return false;
     }
 
     // --- PlayerRoleListener -------------------------------------------------
@@ -1138,6 +1164,7 @@ struct SendspinHub::Impl : public PlayerRoleListener,
         LVA_LOGI(kTag, "stream end");
         stream_open = false;
         reactivate_pending = false;
+        if (active.load(std::memory_order_acquire)) pause.StreamEnded(NowUs());
         SetActive(false);
         sink.Close();
     }
@@ -1295,6 +1322,7 @@ bool SendspinHub::Start() {
 
 void SendspinHub::Stop() {
     Impl& d = *impl_;
+    d.ClearPause();
     if (!d.client || !d.client->is_started()) return;
     LVA_LOGI(kTag, "stopping");
     d.client->stop();  // fires on_stream_end() for an open stream
@@ -1314,6 +1342,7 @@ void SendspinHub::Loop() {
     Impl& d = *impl_;
     if (!d.client) return;
     d.client->loop();
+    if (!d.client->is_connected()) d.ClearPause();
     d.led.Tick();
 #ifdef LVA_DIAG_LOG
     d.LogAudioStats();
@@ -1338,19 +1367,25 @@ bool SendspinHub::IsActive() const {
 }
 
 bool SendspinHub::IsGroupPlaying() const { return impl_->group_playing; }
+bool SendspinHub::IsPaused() const { return impl_->pause.Paused(); }
 
 void SendspinHub::Play() {
     if (!IsStarted()) return;
-    impl_->SendCommand(SendspinControllerCommand::PLAY, "PLAY");
+    if (impl_->SendCommand(SendspinControllerCommand::PLAY, "PLAY") && IsActive()) {
+        impl_->pause.Reset();  // Play superseded an in-flight pause.
+    }
 }
 
 void SendspinHub::Pause() {
     if (!IsStarted()) return;
-    impl_->SendCommand(SendspinControllerCommand::PAUSE, "PAUSE");
+    if (impl_->SendCommand(SendspinControllerCommand::PAUSE, "PAUSE") && IsActive()) {
+        impl_->pause.Requested(NowUs());
+    }
 }
 
 void SendspinHub::LeaveGroup() {
     Impl& d = *impl_;
+    d.ClearPause();
     if (!IsStarted() || !d.group_playing) return;
     LVA_LOGI(kTag, "leaving group");
     d.client->leave();
@@ -1358,6 +1393,7 @@ void SendspinHub::LeaveGroup() {
 
 void SendspinHub::Deactivate() {
     Impl& d = *impl_;
+    d.ClearPause();
     if (!d.active.load(std::memory_order_acquire)) return;
     LVA_LOGI(kTag, "yielding the speaker; leaving group");
     d.SetActive(false);
@@ -1381,6 +1417,7 @@ void SendspinHub::ConnectTo(const std::string& url) {
                  url.c_str());
         return;
     }
+    impl_->ClearPause();
     LVA_LOGI(kTag, "connecting to %s", url.c_str());
     impl_->client->connect_to(url);
 }

@@ -28,8 +28,7 @@ class SendspinHub {
     };
 
     struct Callbacks {
-        // A stream started (true) or ended / was dropped (false) on this
-        // speaker.
+        // A stream started (true), ended or lost its paused state (false).
         std::function<void(bool active)> on_active_changed;
         // The Sendspin server changed the player volume / mute.
         std::function<void(int percent)> on_volume_request;
@@ -51,6 +50,7 @@ class SendspinHub {
 
     // True while a stream plays on this speaker.
     bool IsActive() const;
+    bool IsPaused() const;
     bool IsGroupPlaying() const;
 
     // Group-wide controller commands.

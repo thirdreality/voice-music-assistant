@@ -128,7 +128,8 @@ MediaPlayerEntity::PlayState MediaPlayerEntity::CurrentPlayState() const {
         SendspinActive()) {
         return PlayState::kPlaying;
     } else if (music_state == lva::audio::PlayerState::kPaused ||
-               announce_state == lva::audio::PlayerState::kPaused) {
+               announce_state == lva::audio::PlayerState::kPaused ||
+               (sendspin_ && sendspin_->IsPaused())) {
         return PlayState::kPaused;
     }
     return PlayState::kIdle;
