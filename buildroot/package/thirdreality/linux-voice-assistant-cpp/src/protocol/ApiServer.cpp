@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <utility>
@@ -327,7 +328,10 @@ void ApiServer::EraseConnection(int fd) {
         ++state_.voice_subscription_revision;
     }
     connections_.erase(it);
-    if (lost_owner && state_.on_client_disconnected) state_.on_client_disconnected();
+    if (lost_owner) {
+        for (auto& entry : connections_) entry.second->OnVoiceOwnerLost();
+        if (state_.on_client_disconnected) state_.on_client_disconnected();
+    }
 }
 
 int ApiServer::Run() {
@@ -335,7 +339,18 @@ int ApiServer::Run() {
     epoll_event events[kMaxEvents];
 
     while (!stop_requested_.load(std::memory_order_relaxed)) {
-        const int n = ::epoll_wait(epoll_fd_, events, kMaxEvents, -1);
+        int timeout_ms = -1;
+        if (state_.voice_release_deadline) {
+            const auto remaining = *state_.voice_release_deadline - std::chrono::steady_clock::now();
+            if (remaining <= std::chrono::steady_clock::duration::zero()) {
+                state_.voice_release_deadline.reset();
+                for (auto& entry : connections_) entry.second->OnVoiceOwnerLost();
+                timeout_ms = 0;  // Reap any closed peers even on an idle server.
+            } else {
+                timeout_ms = static_cast<int>(std::chrono::ceil<std::chrono::milliseconds>(remaining).count());
+            }
+        }
+        const int n = ::epoll_wait(epoll_fd_, events, kMaxEvents, timeout_ms);
         if (n < 0) {
             if (errno == EINTR) continue;
             LVA_LOGE(kTag, "epoll_wait failed: %s", std::strerror(errno));

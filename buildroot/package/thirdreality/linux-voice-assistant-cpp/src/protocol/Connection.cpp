@@ -65,6 +65,15 @@ Connection::~Connection() {
     Close();
 }
 
+void Connection::OnVoiceOwnerLost() {
+    // No negative acknowledgement exists for a voice subscription. Make a
+    // blocked client reconnect and explicitly request voice on a new socket.
+    // Never promote an observer or replay audio from the previous session.
+    if (!voice_subscription_blocked_ || closed_) return;
+    closed_ = true;
+    ::shutdown(fd_, SHUT_RDWR);
+}
+
 void Connection::Close() {
     if (fd_ >= 0) {
         ::close(fd_);
@@ -410,8 +419,9 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
                      peer_label_.c_str(), m.subscribe() ? 1 : 0,
                      m.flags());
             if (!authenticated_) return true;
-            if (m.subscribe() && state_.voice_owner_fd != -1 && state_.voice_owner_fd != fd_)
-                return true;
+            voice_subscription_blocked_ = m.subscribe() && state_.voice_owner_fd != -1 &&
+                                          state_.voice_owner_fd != fd_;
+            if (voice_subscription_blocked_) return true;
             if (!m.subscribe() && state_.voice_owner_fd != fd_) return true;
             const bool wake_audio = m.subscribe() &&
                 (m.flags() & ::VOICE_ASSISTANT_SUBSCRIBE_WAKE_WORD_AUDIO) != 0;
@@ -421,6 +431,7 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
             wake_word_audio_requested_ = wake_audio;
             state_.voice_owner_fd = voice_subscribed_ ? fd_ : -1;
             if (voice_subscribed_) {
+                state_.voice_release_deadline.reset();
                 state_.announcement_receipt = [peer = weak_from_this()](bool success, bool question) {
                     auto connection = peer.lock();
                     if (!connection || connection->closed()) return false;
@@ -439,6 +450,9 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
                 state_.FlushPendingNotifications();
             } else {
                 state_.announcement_receipt = {};
+                // HA may immediately resubscribe to change its audio flags.
+                state_.voice_release_deadline = std::chrono::steady_clock::now() +
+                                                std::chrono::milliseconds(500);
                 if (state_.on_voice_unsubscribed) state_.on_voice_unsubscribed();
             }
             return true;

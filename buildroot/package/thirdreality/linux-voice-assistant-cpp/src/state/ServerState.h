@@ -2,6 +2,8 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
+#include <optional>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -77,6 +79,7 @@ class ServerState {
     // A foreground playback may outlive a subscription. Snapshot this receipt
     // function when the playback starts so it can only answer its requester.
     std::function<bool(bool success, bool question)> announcement_receipt;
+    std::optional<std::chrono::steady_clock::time_point> voice_release_deadline;
     int voice_owner_fd = -1;  // Owned by the API loop until unsubscribe or disconnect.
     ConnectionPredicate has_voice_client;
     ConnectionPredicate wants_wake_word_audio;

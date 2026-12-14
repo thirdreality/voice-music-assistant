@@ -59,6 +59,7 @@ class Connection : public std::enable_shared_from_this<Connection> {
         MakeSink();
 
     void Close();
+    void OnVoiceOwnerLost();
 
     bool SendSerializedMessage(std::uint32_t msg_type_id,
                                const ::google::protobuf::MessageLite& msg);
@@ -76,6 +77,7 @@ class Connection : public std::enable_shared_from_this<Connection> {
     bool closed_ = false;
     bool authenticated_ = false;
     bool voice_subscribed_ = false;
+    bool voice_subscription_blocked_ = false;
     bool actions_subscribed_ = false;
     bool wake_word_audio_requested_ = false;
     std::chrono::steady_clock::time_point next_time_request_{};

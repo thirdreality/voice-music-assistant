@@ -17,6 +17,7 @@
 | #36 | 正式服务通过 HA 在 Alexa 和 Okay Nabu 之间切换 12 次，PID 未变，切换后采集均在线，切换前后模型映射各 4、文件描述符各 36，RSS 从 21,876 增至 22,452 KiB。另用板上测试程序切换 1,000 次，退出模型作用域后残留映射为 0 | 仍需长时间待机并区分整机与进程重启 |
 | #25 | HA 写入 6 个新设置，确认落盘，重启语音服务约 3.6 秒后 HA 已恢复。读回全部正确，27 个实体可用，设备、实体与 MA 播放器标识未变。恢复默认值后再次核对 | 未断电、未做保留数据升级 |
 | #30 | 通过 HA 播放静音 WAV，暂停、恢复、停止均成功。主路日志中 Okay Nabu / Stop 从 0.850 / 0.500 切换至 0.923 / 0.812，停止后回到 0.850 / 0.500 | 使用虚拟音频输出，未统计真实回声误停与打断率 |
+| #15 | 单独重载此音箱的 HA ESPHome 集成 3 次，均恢复实体和唤醒配置，音箱 PID 未变。另在板上运行 TCP 订阅重叠回归通过 | 没有重启整台 HA 或切断网络 |
 
 语音与播放测试使用板上原版程序临时切换至隔离的 PulseAudio 虚拟输入、输出，测试音量 10%。合成口令为 “Okay Nabu, what time is it”。测试后已恢复默认 ALSA 服务、Okay Nabu、麦克风开启、原音量 50% 和全部 6 个设置的默认值。HA 与 MA 均空闲，无残余定时器。对真实 ALSA 四通道 16 kHz 采集连续抽样 300 次，全部为 RUNNING，应用读指针持续推进，观测的最大可读积压为 320 帧（20 ms，缓冲容量 500 ms）。未保存办公室录音。短时抽样无法证明长期零丢帧。
 
@@ -33,6 +34,7 @@
 | 3 | P0 | [#36](https://github.com/thirdreality/voice-music-assistant/issues/36) | 换模及采集恢复通过，待长稳 | 分开跟踪进程崩溃与整机重启 |
 | 4 | P1 | [#25](https://github.com/thirdreality/voice-music-assistant/issues/25) | 已复现并修复启动覆盖，断电待测 | 对比重启、断电和保留数据升级后的配置及播放器身份 |
 | 5 | P1 | [#30](https://github.com/thirdreality/voice-music-assistant/issues/30) | 支持两槽与 Stop 独立覆盖 | 分别验证唤醒词、Stop 误触和有意打断 |
+| 6 | P2 | [#15](https://github.com/thirdreality/voice-music-assistant/issues/15) | 已修复新旧语音连接重叠时的漏订阅 | HA 重启、断网后自动重连并完成一轮 Assist |
 | 8 | P2 | [PR #29](https://github.com/thirdreality/voice-music-assistant/pull/29) | 按要求暂缓，未纳入本轮 | 物理按键单次反馈，连续按键不叠音 |
 
 ### 1. 远场 STT 与全零音频
@@ -114,6 +116,12 @@
 - 固定同一段回复与音乐，分别跑无人说话和有意打断。按词和路径记录误触次数、时长、主动打断成功率和延迟。核对更改播放设置不影响空闲阈值，重启后设置保持。
 
 **离线复测。** 新增 `Playback Wake Word 1/2 Cutoff` 和 `Playback Stop Word Cutoff`。0 沿用主阈值与原有副路映射。非零时，数值越高，需要越强的匹配，默认两路共用。另有 9 个默认禁用的高级实体，可单独指定两个槽和 Stop 的 TTS 主路、音乐线性副路、TTS 线性副路阈值。前景播报期间优先使用 TTS 设置，结束后恢复背景音乐或空闲设置。播放器、公告、Sendspin 或音频前端报告播放时切换。[wake_selection_test.cpp](../buildroot/package/thirdreality/linux-voice-assistant-cpp/test/wake_selection_test.cpp) 已覆盖混合引擎、交换槽位、Stop、回到空闲和 101 个旧映射点。真实打断率与误停率待测。
+
+### 6. HA 重启和断网重连
+
+[ApiServer.cpp](../buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/ApiServer.cpp) 已启用 TCP 保活。按[原用户的重启步骤](https://github.com/thirdreality/voice-music-assistant/issues/15#issuecomment-5696812530)先只重启 HA Core，另测集成重载、网络中断和旧连接未正常关闭。记录 6053 连接数、Hello 响应耗时和恢复时间。每轮须无需重启音箱即可恢复实体、完成语音及媒体控制。失败时先留存连接状态和日志。
+
+**已复现订阅重叠。** 新 HA 先请求语音，旧连接稍后断开。原来新连接仍可访问实体，却收不到语音。现在旧语音连接意外断开时，仅对仍有被拒绝订阅的连接发起断开，让客户端重连并显式订阅。旧连接主动退订时，留 500 ms 供 HA 更新订阅标志。若届时仍无语音订阅者，同样让等待中的客户端重连，即使旧套接字仍在线。不提升观察连接的权限，不转发旧会话音频。已取消订阅的客户端和纯诊断连接保持在线。[voice_owner.cpp](../buildroot/package/thirdreality/linux-voice-assistant-cpp/test/voice_owner.cpp) 用本地 TCP 套接字复现，修后连续通过 5 轮。重连由模拟客户端发起，真实 HA 自动重试与断网等待时间仍待测。
 
 ### 8. 按键提示音（暂缓）
 

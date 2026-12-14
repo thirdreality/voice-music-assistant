@@ -96,7 +96,7 @@ struct Peer {
     }
     void ExpectClosed() {
         char buf;
-        Check(recv(fd, &buf, 1, 0) == 0, "question requester was not disconnected promptly");
+        Check(recv(fd, &buf, 1, 0) == 0, "expected connection to close promptly");
     }
     void Subscribe(bool actions) {
         if(actions) Send(proto::kIdSubscribeHomeassistantServicesRequest, ::SubscribeHomeassistantServicesRequest{});
@@ -225,14 +225,42 @@ int main() {
         Peer diagnostic(addr);
         owner.Send(proto::kIdVoiceAssistantEventResponse, ::VoiceAssistantEventResponse{});
         Check(owner.Barrier() == std::pair{1,1} && disconnected == 0, "observer disconnect");
+        // A restarted HA may log in before the kernel reports the old socket dead.
+        Peer early(addr), cancelled(addr);
+        early.Subscribe(true);
+        cancelled.Subscribe(true);
+        cancelled.Voice(false);
+        cancelled.Barrier();
+        Check(early.Barrier() == std::pair{0,0}, "overlap stole voice subscription");
         owner.Disconnect();
         for (int i=0; disconnected == 0 && i<100; ++i)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         Check(disconnected == 1, "owner disconnect masked by observer");
+        early.ExpectClosed();
+        Check(cancelled.Barrier() == std::pair{0,0}, "cancelled subscriber disconnected");
         Peer reconnect(addr);
         reconnect.Subscribe(true);
         reconnect.Send(proto::kIdVoiceAssistantEventResponse, ::VoiceAssistantEventResponse{});
         Check(reconnect.Barrier() == std::pair{1,1} && diagnostic.Barrier() == std::pair{0,0}, "fresh owner");
+        for (bool close_socket : {false, true}) {
+            Peer waiting(addr);
+            waiting.Subscribe(true);
+            waiting.Barrier();
+            reconnect.Voice(false);
+            reconnect.Barrier();
+            if (close_socket) reconnect.Disconnect();
+            waiting.ExpectClosed();
+            Check(disconnected == 1 && diagnostic.Barrier() == std::pair{0,0} &&
+                  cancelled.Barrier() == std::pair{0,0}, "graceful release affected other clients");
+            if (!close_socket) {
+                reconnect.Subscribe(true);
+                reconnect.Barrier();
+            }
+        }
+        Peer restored(addr);
+        restored.Subscribe(true);
+        restored.Send(proto::kIdVoiceAssistantEventResponse, ::VoiceAssistantEventResponse{});
+        Check(restored.Barrier() == std::pair{1,1}, "reconnect after unsubscribe");
     } catch (...) { api.Stop(); loop.join(); throw; }
     api.Stop(); loop.join();
     std::cout << "PASS single PCM/action recipient, bound replies, owner disconnect and reconnect\n";
