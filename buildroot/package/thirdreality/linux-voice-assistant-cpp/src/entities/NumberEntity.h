@@ -22,6 +22,7 @@ class NumberEntity final : public Entity {
         double max_value = 1.0;
         double step      = 0.001;
         int  mode_enum   = 1;  // BOX
+        bool disabled_by_default = false;
         Getter getter;
         Setter setter;
     };

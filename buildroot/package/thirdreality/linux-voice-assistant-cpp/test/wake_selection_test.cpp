@@ -2,6 +2,9 @@
 #include <cstdlib>
 #include <iostream>
 #include <fstream>
+#include "audio/IAudioPlayer.h"
+#include "satellite/Satellite.h"
+#include "state/ServerState.h"
 #include "audio/WakeWordScanner.h"
 #include "audio/WakeSelection.h"
 #include "audio/WakeWordEngine.h"
@@ -15,6 +18,48 @@ using namespace lva;
 
 static void Check(bool ok, const char* reason) {
     if (!ok) { std::cerr << reason << std::endl; std::exit(1); }
+}
+
+class Player final : public audio::IAudioPlayer {
+public:
+    bool Play(const std::string&, DoneCallback) override { playing = true; return true; }
+    void Stop() override { playing = false; }
+    void Pause() override { playing = false; }
+    void Resume() override { playing = true; }
+    void SetGain(double) override {}
+    audio::PlayerState State() const override {
+        return playing ? audio::PlayerState::kPlaying : audio::PlayerState::kIdle;
+    }
+    void SetStateChangedCallback(StateChangedCallback) override {}
+    bool playing = false;
+};
+
+static void TestPlaybackPriority(audio::WakeWordEngine& primary, audio::WakeWordEngine& shadow,
+                                 const state::Preferences& prefs) {
+    state::ServerState server;
+    server.preferences = prefs;
+    Player announce, music;
+    bool sendspin = false;
+    audio::PcmRingBuffer mic(32000);
+    satellite::Satellite sat(server, mic, primary, &announce, music, {}, [&] { return sendspin; });
+    sat.SetShadowWakeEngine(&shadow);
+    auto check = [&](double main, double linear) {
+        sat.OnLoopTick();
+        Check(std::abs(primary.SnapshotModels()[0]->ProbabilityCutoff() - main) < .001 &&
+              std::abs(shadow.SnapshotModels()[0]->ProbabilityCutoff() - linear) < .001,
+              "wrong Stop thresholds during playback change");
+    };
+    music.playing = true;
+    check(.88, .76);
+    announce.playing = true;
+    check(.91, .93);
+    announce.Stop();
+    check(.88, .76);
+    music.Stop();
+    sat.OnLoopTick();
+    Check(std::abs(primary.SnapshotModels()[0]->ProbabilityCutoff() - .65) < .001, "idle restore");
+    sendspin = true;
+    check(.88, .76);
 }
 
 static void TestStartupMerge(const std::filesystem::path& path) {
@@ -89,8 +134,41 @@ int main(int argc, char** argv) {
             if (percent == 97) Check(std::abs(mapped - .40f) < .001, "manifest operating point");
             previous = mapped;
         }
+        prefs.linear_playback_wake_word_1_cutoff.reset();
+        prefs.linear_playback_wake_word_2_cutoff.reset();
+        prefs.playback_wake_word_1_cutoff = .61;
+        prefs.playback_wake_word_2_cutoff = .72;
+        audio::ApplyWakeCutoffs(primary, &shadow, prefs, audio::WakeMode::kPlayback);
+        const auto micro_cutoff = open_first ? .72 : .61;
+        Check(std::abs(primary.SnapshotModels().front()->ProbabilityCutoff() - micro_cutoff) < .001 &&
+              std::abs(shadow.SnapshotModels().front()->ProbabilityCutoff() - micro_cutoff) < .001 &&
+              std::abs(primary.SnapshotOpenModels().front()->ProbabilityCutoff() -
+                       (open_first ? .61 : .72)) < .001, "playback cutoff slot mismatch");
+        prefs.linear_playback_wake_word_1_cutoff = .55;
+        prefs.linear_playback_wake_word_2_cutoff = .56;
+        prefs.tts_wake_word_1_cutoff = .81;
+        prefs.tts_wake_word_2_cutoff = .82;
+        prefs.linear_tts_wake_word_1_cutoff = .71;
+        prefs.linear_tts_wake_word_2_cutoff = .72;
+        audio::ApplyWakeCutoffs(primary, &shadow, prefs, audio::WakeMode::kAnnouncement);
+        Check(std::abs(primary.SnapshotModels().front()->ProbabilityCutoff() -
+                       (open_first ? .82 : .81)) < .001 &&
+              std::abs(primary.SnapshotOpenModels().front()->ProbabilityCutoff() -
+                       (open_first ? .81 : .82)) < .001 &&
+              std::abs(shadow.SnapshotModels().front()->ProbabilityCutoff() -
+                       (open_first ? .72 : .71)) < .001, "TTS cutoff slot mismatch");
+        audio::ApplyWakeCutoffs(primary, &shadow, prefs, audio::WakeMode::kPlayback);
+        Check(std::abs(primary.SnapshotModels().front()->ProbabilityCutoff() - micro_cutoff) < .001 &&
+              std::abs(shadow.SnapshotModels().front()->ProbabilityCutoff() -
+                       (open_first ? .56 : .55)) < .001, "linear music cutoff");
+        audio::ApplyWakeCutoffs(primary, &shadow, prefs, audio::WakeMode::kIdle);
+        Check(std::abs(primary.SnapshotModels().front()->ProbabilityCutoff() - .97) < .001 &&
+              std::abs(shadow.SnapshotModels().front()->ProbabilityCutoff() - .4) < .001,
+              "playback settings leaked into idle");
         Check(prefs.SaveToFile(argv[2]), "save");
         auto restored = state::Preferences::LoadFromFile(argv[2]);
+        Check(restored.playback_wake_word_1_cutoff == .61 && restored.playback_wake_word_2_cutoff == .72,
+              "reboot lost playback cutoffs");
         Check(restored.active_wake_words == prefs.active_wake_words && restored.active_wake_types == prefs.active_wake_types,
               "reboot preserves types and order");
         for (std::size_t i = 0; i < ids.size(); ++i) {
@@ -119,8 +197,26 @@ int main(int argc, char** argv) {
     Check(primary.SnapshotModels().size() == 1 && primary.SnapshotOpenModels().empty() &&
           shadow.SnapshotModels().size() == 1 && primary.SnapshotModels()[0]->config().id == "stop" &&
           shadow.SnapshotModels()[0]->config().id == "stop", "both detectors keep only the stop word");
+    prefs.stop_word_sensitivity = .65;
+    prefs.playback_stop_word_cutoff = .88;
+    audio::ApplyWakeCutoffs(primary, &shadow, prefs, audio::WakeMode::kPlayback);
+    Check(std::abs(primary.SnapshotModels()[0]->ProbabilityCutoff() - .88) < .001 &&
+          std::abs(shadow.SnapshotModels()[0]->ProbabilityCutoff() - .88) < .001, "Stop playback override");
+    audio::ApplyWakeCutoffs(primary, &shadow, prefs, audio::WakeMode::kIdle);
+    Check(std::abs(primary.SnapshotModels()[0]->ProbabilityCutoff() - .65) < .001,
+          "Stop inherited playback threshold");
+    prefs.linear_playback_stop_word_cutoff = .76;
+    prefs.tts_stop_word_cutoff = .91;
+    prefs.linear_tts_stop_word_cutoff = .93;
+    TestPlaybackPriority(primary, shadow, prefs);
     Check(prefs.SaveToFile(argv[2]), "save empty");
     const auto restored = state::Preferences::LoadFromFile(argv[2]);
+    for (const auto& setting : state::kWakeCutoffs) {
+        Check(restored.*setting.field == prefs.*setting.field, "lost cutoff after reboot");
+        auto changed = restored;
+        changed.*setting.field = std::nullopt;
+        Check(changed.ChangedFields(restored).count(setting.key) == 1, "cutoff change not tracked");
+    }
     Check(restored.active_wake_types && restored.active_wake_types->empty(), "explicit empty survives reboot");
     Check(!audio::ValidWakeId("stop") && !audio::ValidWakeId("../model"), "reserved IDs");
     std::cout << "PASS mixed slot order, 101 playback thresholds, invalid manifests, empty selection and reboot" << std::endl;

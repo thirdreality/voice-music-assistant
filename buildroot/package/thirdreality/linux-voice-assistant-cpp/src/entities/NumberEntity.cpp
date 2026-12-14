@@ -19,6 +19,7 @@ void NumberEntity::OnListEntities(const ResponseSink& sink) {
     resp.set_object_id(object_id());
     resp.set_key(key());
     resp.set_name(name());
+    resp.set_disabled_by_default(cfg_.disabled_by_default);
     resp.set_entity_category(::ENTITY_CATEGORY_CONFIG);
     resp.set_min_value(static_cast<float>(cfg_.min_value));
     resp.set_max_value(static_cast<float>(cfg_.max_value));

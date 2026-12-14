@@ -71,7 +71,8 @@ bool LoadWakeSlot(WakeSelection& selection, const std::filesystem::path& path, b
     return false;
 }
 
-void SetWakeCutoff(const std::string& id, float value, WakeWordEngine& primary, WakeWordEngine* shadow) {
+static void SetDetectorCutoffs(const std::string& id, float value, WakeWordEngine& primary,
+                               WakeWordEngine* shadow, float normal, std::optional<double> linear) {
     for (const auto& m : primary.SnapshotModels())
         if (m->config().id == id) m->SetProbabilityCutoff(value);
     for (const auto& m : primary.SnapshotOpenModels())
@@ -79,11 +80,15 @@ void SetWakeCutoff(const std::string& id, float value, WakeWordEngine& primary, 
     if (shadow) {
         for (const auto& m : shadow->SnapshotModels()) {
             if (m->config().id != id) continue;
+            if (linear) {
+                m->SetProbabilityCutoff(*linear);
+                continue;
+            }
             // Preserve the calibrated playback cutoff at the manifest setting,
             // with a distinct cutoff for every intermediate slider position.
             constexpr float playback_default = 0.40f;
             const float base = std::clamp(m->config().probability_cutoff, 0.0f, 1.0f);
-            const float setting = std::clamp(value, 0.0f, 1.0f);
+            const float setting = std::clamp(normal, 0.0f, 1.0f);
             float cutoff = playback_default;
             if (setting < base) {
                 cutoff = playback_default * setting / base;
@@ -93,6 +98,42 @@ void SetWakeCutoff(const std::string& id, float value, WakeWordEngine& primary, 
             m->SetProbabilityCutoff(cutoff);
         }
     }
+}
+
+void SetWakeCutoff(const std::string& id, float value, WakeWordEngine& primary, WakeWordEngine* shadow) {
+    SetDetectorCutoffs(id, value, primary, shadow, value, std::nullopt);
+}
+
+void ApplyWakeCutoffs(WakeWordEngine& primary, WakeWordEngine* shadow,
+                      const state::Preferences& prefs, WakeMode mode) {
+    using Setting = std::optional<double>;
+    const auto apply = [&](const std::string& id, Setting normal, Setting playback,
+                           Setting linear_playback, Setting tts, Setting linear_tts) {
+        if (!normal) return;
+        Setting main, linear;
+        if (mode == WakeMode::kPlayback || mode == WakeMode::kAnnouncement) {
+            main = playback;
+            linear = linear_playback ? linear_playback : playback;
+            if (mode == WakeMode::kAnnouncement) {
+                if (tts) main = tts;
+                if (linear_tts) linear = linear_tts;
+                else if (tts) linear = tts;
+            }
+        }
+        SetDetectorCutoffs(id, main.value_or(*normal), primary, shadow, *normal, linear);
+    };
+    const auto& ids = prefs.active_wake_words;
+    if (!ids.empty() && ids[0])
+        apply(*ids[0], prefs.wake_word_1_sensitivity, prefs.playback_wake_word_1_cutoff,
+              prefs.linear_playback_wake_word_1_cutoff, prefs.tts_wake_word_1_cutoff,
+              prefs.linear_tts_wake_word_1_cutoff);
+    if (ids.size() > 1 && ids[1])
+        apply(*ids[1], prefs.wake_word_2_sensitivity, prefs.playback_wake_word_2_cutoff,
+              prefs.linear_playback_wake_word_2_cutoff, prefs.tts_wake_word_2_cutoff,
+              prefs.linear_tts_wake_word_2_cutoff);
+    apply("stop", prefs.stop_word_sensitivity, prefs.playback_stop_word_cutoff,
+          prefs.linear_playback_stop_word_cutoff, prefs.tts_stop_word_cutoff,
+          prefs.linear_tts_stop_word_cutoff);
 }
 
 // Both detector workers are stopped by the caller across replacement.

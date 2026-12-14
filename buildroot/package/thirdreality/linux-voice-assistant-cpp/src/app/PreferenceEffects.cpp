@@ -1,10 +1,7 @@
 #include "app/Application.h"
 #include "audio/AudioCapture.h"
 #include "audio/LibMpvPlayer.h"
-#include "audio/MicroWakeWord.h"
-#include "audio/OpenWakeWord.h"
 #include "audio/WakeWordEngine.h"
-#include "audio/WakeSelection.h"
 #include "audio/WebRtcProcessor.h"
 #include "entities/MediaPlayerEntity.h"
 #include "entities/MuteSwitchEntity.h"
@@ -55,18 +52,12 @@ void Application::BindPreferenceEffects() {
                         {});
                 }
             },
-        .wake_sensitivity_changed =
-            [this](int n, double value) {
-                const auto slot = static_cast<std::size_t>(n - 1);
-                const auto& ids = state.preferences.active_wake_words;
-                if (wakeword_engine && slot < ids.size() && ids[slot])
-                    lva::audio::SetWakeCutoff(*ids[slot], value, *wakeword_engine, linear_wakeword_engine.get());
-            },
-        .stop_sensitivity_changed =
-            [this](double value) {
-                if (wakeword_engine)
-                    lva::audio::SetWakeCutoff("stop", value, *wakeword_engine, linear_wakeword_engine.get());
-            },
+        .wake_sensitivity_changed = [this](int, double) {
+            if (satellite) satellite->RefreshWakeCutoffs();
+        },
+        .stop_sensitivity_changed = [this](double) {
+            if (satellite) satellite->RefreshWakeCutoffs();
+        },
         .mic_noise_changed =
             [this](int noise) {
                 if (webrtc_processor) webrtc_processor->SetNoiseLevel(noise);

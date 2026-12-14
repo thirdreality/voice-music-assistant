@@ -16,6 +16,7 @@
 #include "entities/ThinkingSoundEntity.h"
 #include "entities/UpdateEntity.h"
 #include "satellite/LocalTts.h"
+#include "satellite/Satellite.h"
 #include "sendspin/SendspinHub.h"
 #include "tr/ModelDownloader.h"
 #include "tr/Supervisor.h"
@@ -295,6 +296,30 @@ void Application::RegisterEntities() {
                             if (!state.SavePreferences()) LVA_LOGW(kTag, "cannot save STT boost");
                         },
                     }));
+
+    // Zero means automatic. An actual zero threshold would trigger on noise.
+    for (const auto& cutoff : lva::state::kWakeCutoffs) {
+        const auto field = cutoff.field;
+        state.entities.push_back(std::make_unique<lva::entities::NumberEntity>(
+            next_key++, lva::entities::NumberEntity::Config{
+                .object_id = cutoff.key,
+                .display_name = cutoff.name,
+                .icon = "mdi:tune",
+                .min_value = 0.0,
+                .max_value = 1.0,
+                .step = 0.001,
+                .mode_enum = 1,
+                .disabled_by_default = cutoff.advanced,
+                .getter = [this, field] { return (state.preferences.*field).value_or(0.0); },
+                .setter = [this, field](double value) {
+                    auto& setting = state.preferences.*field;
+                    if (value == setting.value_or(0.0)) return;
+                    setting = value > 0 ? std::optional<double>(value) : std::nullopt;
+                    if (satellite) satellite->RefreshWakeCutoffs();
+                    if (!state.SavePreferences()) LVA_LOGW(kTag, "cannot save wake cutoff");
+                },
+            }));
+    }
 
     LVA_LOGI(kTag, "registered %zu entities", state.entities.size());
 

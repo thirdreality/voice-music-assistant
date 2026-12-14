@@ -325,11 +325,7 @@ void Satellite::StartPipeline(const PendingWake& wake) {
     const bool check_requested = !local_voice && !pipeline_active_ && !timer_ringing_ &&
         !wake.model_id.empty() && state_.wants_wake_word_audio && state_.wants_wake_word_audio();
     // Player state detects playback even when the AFE has no render reference.
-    const bool bypass_check = check_requested &&
-        (music_player_->State() == lva::audio::PlayerState::kPlaying ||
-         (announce_player_ && announce_player_->State() == lva::audio::PlayerState::kPlaying) ||
-         (sendspin_playing_ && sendspin_playing_()) ||
-         lva::audio::g_speaker_playing.load(std::memory_order_relaxed));
+    const bool bypass_check = check_requested && PlaybackActive();
     if (pipeline_active_) {
         if (barge_in) {
             LVA_LOGI(kTag,
@@ -1221,7 +1217,32 @@ void Satellite::OnVoiceEvent(
     }
 }
 
+bool Satellite::PlaybackActive() const {
+    return music_player_->State() == lva::audio::PlayerState::kPlaying ||
+           (announce_player_ && announce_player_->State() == lva::audio::PlayerState::kPlaying) ||
+           (sendspin_playing_ && sendspin_playing_()) ||
+           lva::audio::g_speaker_playing.load(std::memory_order_relaxed);
+}
+
+lva::audio::WakeMode Satellite::CurrentWakeMode() const {
+    // Foreground TTS/announcements take priority over ducked music.
+    if (announce_player_ && announce_player_->State() == lva::audio::PlayerState::kPlaying)
+        return lva::audio::WakeMode::kAnnouncement;
+    if (PlaybackActive()) return lva::audio::WakeMode::kPlayback;
+    return lva::audio::WakeMode::kIdle;
+}
+
+void Satellite::RefreshWakeCutoffs() {
+    wake_mode_ = CurrentWakeMode();
+    lva::audio::ApplyWakeCutoffs(engine_, shadow_engine_, state_.preferences, wake_mode_);
+}
+
 void Satellite::OnLoopTick() {
+    const auto mode = CurrentWakeMode();
+    if (mode != wake_mode_) {
+        wake_mode_ = mode;
+        lva::audio::ApplyWakeCutoffs(engine_, shadow_engine_, state_.preferences, mode);
+    }
     if (question_answer_at_ != std::chrono::steady_clock::time_point{} &&
         std::chrono::steady_clock::now() >= question_answer_at_) FinishSpeech(true);
     if (declining_question_ && std::chrono::steady_clock::now() >= decline_deadline_) {
@@ -1797,6 +1818,7 @@ void Satellite::ApplyWakeConfiguration(WakeConfigurationResult result) {
             pending_wake_.reset();
         }
         lva::audio::InstallWakeSelection(std::move(result.selection), engine_, shadow_engine_, state_.preferences);
+        RefreshWakeCutoffs();
         engine_.DiscardCaptureHistory();
         engine_.Start();
         if (shadow_engine_) {

@@ -35,6 +35,20 @@ class Preferences {
     std::optional<double> wake_word_2_sensitivity;
     std::optional<double> stop_word_sensitivity;
 
+    std::optional<double> playback_wake_word_1_cutoff;
+    std::optional<double> playback_wake_word_2_cutoff;
+    std::optional<double> playback_stop_word_cutoff;
+
+    std::optional<double> tts_wake_word_1_cutoff;
+    std::optional<double> tts_wake_word_2_cutoff;
+    std::optional<double> tts_stop_word_cutoff;
+    std::optional<double> linear_playback_wake_word_1_cutoff;
+    std::optional<double> linear_playback_wake_word_2_cutoff;
+    std::optional<double> linear_playback_stop_word_cutoff;
+    std::optional<double> linear_tts_wake_word_1_cutoff;
+    std::optional<double> linear_tts_wake_word_2_cutoff;
+    std::optional<double> linear_tts_stop_word_cutoff;
+
     int speech_boost_db = 0;  // 0..12, processed speech only
 
     // WebRTC noise suppression, 0 = off, 1..4 = suppression strength.
@@ -81,6 +95,41 @@ class Preferences {
     // Load metadata only; not persisted or included in ChangedFields().
     bool mic_noise_default_applied_ = true;
     std::string raw_data_text_;
+};
+
+// Keep the JSON keys, HA object IDs and persistence tracking in sync.
+struct WakeCutoffSetting {
+    const char* key;
+    const char* name;
+    std::optional<double> Preferences::*field;
+    bool advanced = false;
+};
+
+inline constexpr WakeCutoffSetting kWakeCutoffs[] = {
+    {"playback_wake_word_1_cutoff", "Playback Wake Word 1 Cutoff",
+     &Preferences::playback_wake_word_1_cutoff},
+    {"playback_wake_word_2_cutoff", "Playback Wake Word 2 Cutoff",
+     &Preferences::playback_wake_word_2_cutoff},
+    {"playback_stop_word_cutoff", "Playback Stop Word Cutoff",
+     &Preferences::playback_stop_word_cutoff},
+    {"tts_wake_word_1_cutoff", "TTS Wake Word 1 Cutoff",
+     &Preferences::tts_wake_word_1_cutoff, true},
+    {"tts_wake_word_2_cutoff", "TTS Wake Word 2 Cutoff",
+     &Preferences::tts_wake_word_2_cutoff, true},
+    {"tts_stop_word_cutoff", "TTS Stop Word Cutoff",
+     &Preferences::tts_stop_word_cutoff, true},
+    {"linear_playback_wake_word_1_cutoff", "Linear Playback Wake Word 1 Cutoff",
+     &Preferences::linear_playback_wake_word_1_cutoff, true},
+    {"linear_playback_wake_word_2_cutoff", "Linear Playback Wake Word 2 Cutoff",
+     &Preferences::linear_playback_wake_word_2_cutoff, true},
+    {"linear_playback_stop_word_cutoff", "Linear Playback Stop Word Cutoff",
+     &Preferences::linear_playback_stop_word_cutoff, true},
+    {"linear_tts_wake_word_1_cutoff", "Linear TTS Wake Word 1 Cutoff",
+     &Preferences::linear_tts_wake_word_1_cutoff, true},
+    {"linear_tts_wake_word_2_cutoff", "Linear TTS Wake Word 2 Cutoff",
+     &Preferences::linear_tts_wake_word_2_cutoff, true},
+    {"linear_tts_stop_word_cutoff", "Linear TTS Stop Word Cutoff",
+     &Preferences::linear_tts_stop_word_cutoff, true},
 };
 
 }  // namespace lva::state

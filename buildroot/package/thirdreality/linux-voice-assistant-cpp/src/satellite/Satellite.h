@@ -79,6 +79,7 @@ class Satellite {
 
     // No voice turn, reply or timer in progress.
     bool IsIdle() const;
+    void RefreshWakeCutoffs();
 
    private:
     struct PendingWake {
@@ -248,6 +249,9 @@ class Satellite {
     std::optional<PendingTts> pending_tts_;
     std::string tts_playback_path_;
 
+    bool PlaybackActive() const;
+    lva::audio::WakeMode CurrentWakeMode() const;
+    lva::audio::WakeMode wake_mode_ = lva::audio::WakeMode::kIdle;
     lva::audio::WakeWordEngine* shadow_engine_ = nullptr;
     struct WakeConfigurationResult {
         lva::audio::WakeSelection selection;

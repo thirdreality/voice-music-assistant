@@ -16,6 +16,7 @@
 | #37 | 真实 HA 本地 Whisper 对两次合成问时均完整转写，每次 1 个管线、1 个回答，无循环。0 / 6 dB 时，HA 的 VAD 结束到 STT 返回分别为 2440.86 / 2459.53 ms，STT 返回到意图启动为 0.41 / 0.42 ms。板端 debug 分段日志可读 | 每档仅 1 次，不足以评价增益对准确率或时延的影响 |
 | #36 | 正式服务通过 HA 在 Alexa 和 Okay Nabu 之间切换 12 次，PID 未变，切换后采集均在线，切换前后模型映射各 4、文件描述符各 36，RSS 从 21,876 增至 22,452 KiB。另用板上测试程序切换 1,000 次，退出模型作用域后残留映射为 0 | 仍需长时间待机并区分整机与进程重启 |
 | #25 | HA 写入 6 个新设置，确认落盘，重启语音服务约 3.6 秒后 HA 已恢复。读回全部正确，27 个实体可用，设备、实体与 MA 播放器标识未变。恢复默认值后再次核对 | 未断电、未做保留数据升级 |
+| #30 | 通过 HA 播放静音 WAV，暂停、恢复、停止均成功。主路日志中 Okay Nabu / Stop 从 0.850 / 0.500 切换至 0.923 / 0.812，停止后回到 0.850 / 0.500 | 使用虚拟音频输出，未统计真实回声误停与打断率 |
 
 语音与播放测试使用板上原版程序临时切换至隔离的 PulseAudio 虚拟输入、输出，测试音量 10%。合成口令为 “Okay Nabu, what time is it”。测试后已恢复默认 ALSA 服务、Okay Nabu、麦克风开启、原音量 50% 和全部 6 个设置的默认值。HA 与 MA 均空闲，无残余定时器。对真实 ALSA 四通道 16 kHz 采集连续抽样 300 次，全部为 RUNNING，应用读指针持续推进，观测的最大可读积压为 320 帧（20 ms，缓冲容量 500 ms）。未保存办公室录音。短时抽样无法证明长期零丢帧。
 
@@ -31,6 +32,7 @@
 | 2 | P1 | [#37](https://github.com/thirdreality/voice-music-assistant/issues/37) | 已加分段计时，识别耗时待实测 | 分离上传尾部、VAD、识别和意图耗时 |
 | 3 | P0 | [#36](https://github.com/thirdreality/voice-music-assistant/issues/36) | 换模及采集恢复通过，待长稳 | 分开跟踪进程崩溃与整机重启 |
 | 4 | P1 | [#25](https://github.com/thirdreality/voice-music-assistant/issues/25) | 已复现并修复启动覆盖，断电待测 | 对比重启、断电和保留数据升级后的配置及播放器身份 |
+| 5 | P1 | [#30](https://github.com/thirdreality/voice-music-assistant/issues/30) | 支持两槽与 Stop 独立覆盖 | 分别验证唤醒词、Stop 误触和有意打断 |
 | 8 | P2 | [PR #29](https://github.com/thirdreality/voice-music-assistant/pull/29) | 按要求暂缓，未纳入本轮 | 物理按键单次反馈，连续按键不叠音 |
 
 ### 1. 远场 STT 与全零音频
@@ -103,6 +105,15 @@
 - 本次重刷后旧 MA 实体不可用，新实体在线。先核实刷机是否清空数据。保留数据时应复用原身份，清空身份文件后重新配对单列。该观察不等同于普通重启丢配置。低音量部分跟第 1 项处理。
 
 **已复现一个独立的配置覆盖问题。** 设置读取后、模型加载完成前，另一写入方更改了 `mic_mute`、`media_muted` 和 `speech_boost_db`。旧启动流程强制写回整份快照，覆盖这些更新。启动默认值只写入从加载到持锁回读期间未变化的字段，唤醒词与模型类型成对检查。离线测试覆盖降噪、Stop 阈值的同字段并发写入和随后显式修改。相同测试修前失败，修后通过，立即停止写入线程再读回也保留新值。首词、混合模型顺序、空选择、Sendspin 身份及媒体静音读回测试通过。该修复无法恢复刷机时被清空的文件，仍需核对真实断电和保留数据升级。
+
+### 5. 播放期间的唤醒和 Stop
+
+[WakeSelection.cpp](../buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeSelection.cpp) 已按主阈值映射副路阈值。主阈值取模型默认值时，副路基准为 0.40。[Stop 的补充报告](https://github.com/thirdreality/voice-music-assistant/issues/30#issuecomment-7462067665)表明也要覆盖朗读期间的误停。
+
+- 分别调整两个唤醒槽和 Stop 的播放覆盖值。未设置时维持现有映射。区分 TTS、音乐和空闲，记录播放器状态及 `linear_aec` 判定，不能只依赖 `far_end`。
+- 固定同一段回复与音乐，分别跑无人说话和有意打断。按词和路径记录误触次数、时长、主动打断成功率和延迟。核对更改播放设置不影响空闲阈值，重启后设置保持。
+
+**离线复测。** 新增 `Playback Wake Word 1/2 Cutoff` 和 `Playback Stop Word Cutoff`。0 沿用主阈值与原有副路映射。非零时，数值越高，需要越强的匹配，默认两路共用。另有 9 个默认禁用的高级实体，可单独指定两个槽和 Stop 的 TTS 主路、音乐线性副路、TTS 线性副路阈值。前景播报期间优先使用 TTS 设置，结束后恢复背景音乐或空闲设置。播放器、公告、Sendspin 或音频前端报告播放时切换。[wake_selection_test.cpp](../buildroot/package/thirdreality/linux-voice-assistant-cpp/test/wake_selection_test.cpp) 已覆盖混合引擎、交换槽位、Stop、回到空闲和 101 个旧映射点。真实打断率与误停率待测。
 
 ### 8. 按键提示音（暂缓）
 

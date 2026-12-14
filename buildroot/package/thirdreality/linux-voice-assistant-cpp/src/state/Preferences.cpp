@@ -211,6 +211,12 @@ void PopulateFromJson(Preferences& out,
     out.wake_word_1_sensitivity = load_optional_double("wake_word_1_sensitivity");
     out.wake_word_2_sensitivity = load_optional_double("wake_word_2_sensitivity");
     out.stop_word_sensitivity   = load_optional_double("stop_word_sensitivity");
+    const auto load_cutoff = [&](const char* key) -> std::optional<double> {
+        const auto value = load_optional_double(key);
+        return value && *value > 0 && *value <= 1 ? value : std::nullopt;
+    };
+    for (const auto& setting : kWakeCutoffs)
+        out.*setting.field = load_cutoff(setting.key);
     out.continue_conversation_delay =
         load_optional_double("continue_conversation_delay");
 
@@ -276,6 +282,8 @@ void ApplyToJson(const Preferences& prefs, nlohmann::json& obj) {
     store_optional_double("wake_word_1_sensitivity", prefs.wake_word_1_sensitivity);
     store_optional_double("wake_word_2_sensitivity", prefs.wake_word_2_sensitivity);
     store_optional_double("stop_word_sensitivity",   prefs.stop_word_sensitivity);
+    for (const auto& setting : kWakeCutoffs)
+        store_optional_double(setting.key, prefs.*setting.field);
     store_optional_double("continue_conversation_delay",
                           prefs.continue_conversation_delay);
 
@@ -396,6 +404,8 @@ std::set<std::string> Preferences::ChangedFields(const Preferences& previous) co
     changed("wake_word_1_sensitivity", wake_word_1_sensitivity, previous.wake_word_1_sensitivity);
     changed("wake_word_2_sensitivity", wake_word_2_sensitivity, previous.wake_word_2_sensitivity);
     changed("stop_word_sensitivity", stop_word_sensitivity, previous.stop_word_sensitivity);
+    for (const auto& setting : kWakeCutoffs)
+        changed(setting.key, this->*setting.field, previous.*setting.field);
     changed("continue_conversation_delay", continue_conversation_delay,
             previous.continue_conversation_delay);
     changed("voice_backend", voice_backend, previous.voice_backend);

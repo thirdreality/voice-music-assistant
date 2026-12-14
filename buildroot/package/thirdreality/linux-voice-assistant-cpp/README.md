@@ -38,6 +38,17 @@ aarch64, Buildroot).
 | Mute (microphone input) | `mute` |
 | Thinking Sound | `thinking_sound` |
 | Wake Word 1 / 2 Sensitivity | `wake_word_1_sensitivity`, `wake_word_2_sensitivity` |
+| Playback Wake Word 1 / 2 Cutoff | `playback_wake_word_1_cutoff`, `playback_wake_word_2_cutoff` |
+| Playback Stop Word Cutoff | `playback_stop_word_cutoff` |
+| TTS Wake Word 1 Cutoff | `tts_wake_word_1_cutoff` |
+| TTS Wake Word 2 Cutoff | `tts_wake_word_2_cutoff` |
+| TTS Stop Word Cutoff | `tts_stop_word_cutoff` |
+| Linear Playback Wake Word 1 Cutoff | `linear_playback_wake_word_1_cutoff` |
+| Linear Playback Wake Word 2 Cutoff | `linear_playback_wake_word_2_cutoff` |
+| Linear Playback Stop Word Cutoff | `linear_playback_stop_word_cutoff` |
+| Linear TTS Wake Word 1 Cutoff | `linear_tts_wake_word_1_cutoff` |
+| Linear TTS Wake Word 2 Cutoff | `linear_tts_wake_word_2_cutoff` |
+| Linear TTS Stop Word Cutoff | `linear_tts_stop_word_cutoff` |
 | Stop Word Sensitivity | `stop_word_sensitivity` |
 | Continue Conversation Delay | `continue_conversation_delay` |
 | Mic Noise Suppression | `mic_noise` |
@@ -121,8 +132,22 @@ acceptance, and rejected detections end quietly.
 
 During speaker playback, a wake that would normally be verified uses the short
 command lead-in and starts listening immediately. Both the verification and
-playback bypass paths omit the wake chime. Wake detection uses the configured
-slot sensitivities in all paths.
+playback bypass paths omit the wake chime.
+
+Each Cutoff setting defaults to 0 (automatic), which preserves the slot
+sensitivity and the calibrated linear echo cancellation threshold. Higher
+nonzero values require a stronger match. Playback settings apply to music and
+Sendspin. TTS settings take priority during foreground speech and announcements,
+including when music is ducked. Stop and the two wake slots are independent.
+
+Enable the optional TTS, Linear Playback and Linear TTS entities in Home
+Assistant to tune each detector. Linear settings affect the linear AEC path
+for microWakeWord only. The first nonzero setting in each row wins.
+
+| Detector | Music | Speech and announcements |
+|---|---|---|
+| Primary | Playback | TTS → Playback |
+| Linear AEC | Linear Playback → Playback | Linear TTS → TTS → Linear Playback → Playback |
 
 Mute and disconnect clear retained history. Continued conversation starts with
 fresh audio after its configured settle delay. The separate on-device STT
