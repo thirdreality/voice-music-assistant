@@ -45,7 +45,7 @@ class WebRtcProcessor {
                                  rtc::ArrayView<std::int16_t> wake,
                                  rtc::ArrayView<const std::int16_t> render = {},
                                  rtc::ArrayView<std::int16_t> linear = {},
-                                 bool render_hold = false);
+                                 bool render_hold = false, int speech_boost_db = 0);
     void ResetCaptureGain() noexcept;
 
     // steady_clock ns until which the shadow detector is suppressed while

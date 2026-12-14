@@ -69,6 +69,7 @@ class AudioCapture {
     void AddLinearWakeTap(PcmRingBuffer& ring);
 
     void SetProcessor(WebRtcProcessor* processor);
+    void SetSpeechBoostDb(int db) { speech_boost_db_.store(db, std::memory_order_relaxed); }
     void SetAfeNoiseLevel(int noise);
     void SetMicMuted(bool muted);
 
@@ -107,6 +108,7 @@ class AudioCapture {
     std::unique_ptr<WebRtcProcessor> bypass_processor_;
     std::unique_ptr<tr_afe::Frontend> frontend_;
     std::unique_ptr<AfeTestCapture> test_capture_;
+    std::atomic<int> speech_boost_db_{0};
     std::atomic<int> afe_noise_{0};
     // Odd epochs are muted. Each edge invalidates both in-flight samples and
     // the backend's queued input, even if two edges occur between reads.

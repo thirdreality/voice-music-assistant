@@ -27,15 +27,24 @@ GainControl::GainControl(Target target) noexcept
     Reset();
 }
 
+void GainControl::SetSpeechBoostDb(int db) noexcept {
+    db = std::clamp(db, 0, 12);
+    if (db == boost_db_) return;
+    boost_db_ = db;
+    speech_boost_ = RmsFromDbfs(static_cast<float>(db));
+}
+
 void GainControl::Reset() noexcept {
     noise_blocks_.fill(kInitialNoiseRms);
     noise_index_ = 0;
+    // A fresh noise window can misclassify steady background as speech.
+    boost_warmup_ = noise_blocks_.size() * kNoiseBlockFrames + kVoiceHoldFrames;
     noise_frames_ = onset_frames_ = hold_frames_ = 0;
     block_min_ = 1.f;
     noise_rms_ = kInitialNoiseRms;
     speech_rms_ = 0.f;
     gain_ = profile_.starting_gain;
-    applied_gain_ = gain_;
+    unboosted_gain_ = applied_gain_ = gain_;
 }
 
 float GainControl::Update(float rms, float peak, bool playback_active) noexcept {
@@ -85,8 +94,19 @@ float GainControl::Update(float rms, float peak, bool playback_active) noexcept 
     // Allow 18 dB of RMS headroom above the speech target.
     const float rms_limit = 8.f * profile_.speech_rms / std::max(rms, kMinVoiceRms);
     const float limit = std::min(kPeak / std::max(peak, kMinVoiceRms), std::max(floor, rms_limit));
+    // Keep the trim out of the noise estimator and AGC history. The same
+    // peak and RMS limits apply to the final speech level.
+    if (boost_warmup_) --boost_warmup_;
+    const float base_start = std::min(unboosted_gain_, limit);
+    unboosted_gain_ = std::min({gain_, limit, base_start + 0.1f * gain_});
+    if (boost_db_ == 0 || boost_warmup_ || !speech || playback_active) {
+        // Playback starts with the exact unboosted ramp, including its first frame.
+        applied_gain_ = unboosted_gain_;
+        return base_start;
+    }
+    const float output_gain = gain_ * speech_boost_;
     const float start = std::min(applied_gain_, limit);
-    applied_gain_ = std::min({gain_, limit, start + 0.1f * gain_});
+    applied_gain_ = std::min({output_gain, limit, start + 0.1f * output_gain});
     return start;
 }
 

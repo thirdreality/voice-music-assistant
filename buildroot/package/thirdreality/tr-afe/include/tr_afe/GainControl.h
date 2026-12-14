@@ -12,6 +12,8 @@ public:
     enum class Target { kWake, kSpeech };
 
     explicit GainControl(Target target) noexcept;
+    // Capture thread only. Boost is gated by speech detection and playback.
+    void SetSpeechBoostDb(int db) noexcept;
     void Reset() noexcept;
 
     // Apply to PCM in place, in 10 ms blocks. The return value is the gain
@@ -39,12 +41,16 @@ private:
     std::array<float, 8> noise_blocks_{};
     std::size_t noise_index_ = 0;
     unsigned noise_frames_ = 0;
+    unsigned boost_warmup_ = 0;
     unsigned onset_frames_ = 0;
     unsigned hold_frames_ = 0;
     float block_min_ = 1.f;
     float noise_rms_ = 0.f;
     float speech_rms_ = 0.f;
+    int boost_db_ = 0;
+    float speech_boost_ = 1.f;
     float gain_ = 1.f;
+    float unboosted_gain_ = 1.f;
     float applied_gain_ = 1.f;
 };
 

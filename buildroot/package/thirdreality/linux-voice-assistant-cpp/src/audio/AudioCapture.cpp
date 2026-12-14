@@ -410,7 +410,8 @@ void AudioCapture::ThreadLoopPulse(std::uint64_t epoch) {
         // reaches processing, STT, wake-word taps or the HA audio ring.
         if (epoch & 1u) continue;
         if (paired) std::copy(chunk.begin(), chunk.end(), raw.begin());
-        const auto processed = processor_->ProcessCapture(chunk, wake);
+        const auto processed = processor_->ProcessCapture(
+            chunk, wake, {}, {}, false, speech_boost_db_.load(std::memory_order_relaxed));
         g_speaker_playing.store(processed.playback_active, std::memory_order_relaxed);
         std::lock_guard<std::mutex> publish(publication_mutex_);
         if (mic_epoch_.load(std::memory_order_acquire) != epoch) continue;
@@ -530,6 +531,7 @@ void AudioCapture::ThreadLoopAlsa(std::uint64_t epoch) {
         }
 
         const bool gap_before = reset_frontend;
+        const int boost_db = speech_boost_db_.load(std::memory_order_relaxed);
         const int noise_level = afe_noise_.load(std::memory_order_relaxed);
         if (frontend_) {
             tr_afe::PcmFrame primary{}, secondary{}, loopback{};
@@ -540,7 +542,7 @@ void AudioCapture::ThreadLoopAlsa(std::uint64_t epoch) {
             }
             tr_afe::Output output;
             if ((reset_frontend && !frontend_->Reset()) ||
-                !frontend_->Process(primary, secondary, loopback, noise_level, output)) {
+                !frontend_->Process(primary, secondary, loopback, noise_level, output, boost_db)) {
                 if (!frontend_failed) LVA_LOGW(kTag, "dual-mic AFE failed; resetting stream");
                 frontend_failed = true;
                 reset_frontend = true;
@@ -565,7 +567,8 @@ void AudioCapture::ThreadLoopAlsa(std::uint64_t epoch) {
         if (reset_frontend) processor_->ResetCaptureGain();
         reset_frontend = false;
         if (paired) std::copy(mic.begin(), mic.end(), raw.begin());
-        const auto processed = processor_->ProcessCapture(mic, wake, render, linear);
+        const auto processed = processor_->ProcessCapture(
+            mic, wake, render, linear, false, boost_db);
         g_speaker_playing.store(processed.playback_active, std::memory_order_relaxed);
         std::lock_guard<std::mutex> publish(publication_mutex_);
         if (mic_epoch_.load(std::memory_order_acquire) != epoch) continue;

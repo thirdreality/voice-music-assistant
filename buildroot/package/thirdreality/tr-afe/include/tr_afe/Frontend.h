@@ -48,7 +48,7 @@ public:
     bool Reset();
     // noise_level is 0 for off, 1..4 for the WebRTC suppression levels.
     bool Process(const PcmFrame& primary, const PcmFrame& secondary, const PcmFrame& render,
-                 int noise_level, Output& output);
+                 int noise_level, Output& output, int speech_boost_db = 0);
 
 private:
     class Impl;

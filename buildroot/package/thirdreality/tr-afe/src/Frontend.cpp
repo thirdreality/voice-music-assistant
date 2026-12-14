@@ -150,7 +150,7 @@ public:
     }
 
     bool Process(const PcmFrame& mic_a, const PcmFrame& mic_b, const PcmFrame& render,
-                 int noise_level, Output& output) {
+                 int noise_level, Output& output, int speech_boost_db) {
         FloatFrame primary, secondary, beam, reference;
         const bool primary_ok = primary_health_.Update(mic_a, mic_b);
         const bool secondary_ok = secondary_health_.Update(mic_b, mic_a);
@@ -189,6 +189,7 @@ public:
             float* dest[] = {speech.data()};
             if (noise_->ProcessStream(input, mono_, mono_, dest) != 0) return false;
         }
+        speech_gain_.SetSpeechBoostDb(speech_boost_db);
         output.speech_gain = speech_gain_.Process(speech, output.playback_active, output.speech);
         return true;
     }
@@ -250,8 +251,8 @@ Frontend::~Frontend() = default;
 bool Frontend::Reset() { return impl_->Reset(); }
 
 bool Frontend::Process(const PcmFrame& primary, const PcmFrame& secondary, const PcmFrame& render,
-                       int noise_level, Output& output) {
-    return impl_->Process(primary, secondary, render, noise_level, output);
+                       int noise_level, Output& output, int speech_boost_db) {
+    return impl_->Process(primary, secondary, render, noise_level, output, speech_boost_db);
 }
 
 }  // namespace tr_afe

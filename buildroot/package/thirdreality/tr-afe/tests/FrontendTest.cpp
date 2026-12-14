@@ -198,6 +198,46 @@ void TestWakeGainAcrossCommand() {
     Check(process(100, 150) < 0.1, "wake gain floor amplified sustained noise");
 }
 
+void TestSpeechBoost() {
+    const auto energy = [](int db, int amplitude, int frames, bool playback) {
+        GainControl gain(GainControl::Target::kSpeech);
+        gain.SetSpeechBoostDb(db);
+        PcmFrame frame{};
+        for (int i = 0; i < 110; ++i) gain.Process(frame.data(), frame.size(), false);
+        for (int i = 0; i < frames; ++i) {
+            frame = Tone(amplitude);
+            gain.Process(frame.data(), frame.size(), playback);
+            for (auto x : frame) Check(std::abs(x) <= 31130, "boost bypassed peak limiter");
+        }
+        return Energy(frame);
+    };
+    GainControl base(GainControl::Target::kSpeech), boosted(GainControl::Target::kSpeech);
+    boosted.SetSpeechBoostDb(12);
+    for (int i = 0; i < 150; ++i) {
+        auto x = Tone(20), y = x;
+        base.Process(x.data(), x.size(), false);
+        boosted.Process(y.data(), y.size(), false);
+        Check(x == y, "steady background boosted during startup");
+    }
+    for (int i = 0; i < 20; ++i) {
+        auto x = Tone(300), y = x;
+        base.Process(x.data(), x.size(), false);
+        boosted.Process(y.data(), y.size(), false);
+        if (i == 19) Check(Energy(y) > Energy(x), "missing pre-playback boost");
+    }
+    auto x = Tone(300), y = x;
+    base.Process(x.data(), x.size(), true);
+    boosted.Process(y.data(), y.size(), true);
+    Check(x == y, "speech boost leaked into first playback frame");
+    const double normal = energy(0, 24, 25, false);
+    const double ratio = energy(6, 24, 25, false) / normal;
+    Check(ratio > 3.9 && ratio < 4.1, "expected 6 dB speech boost");
+    Check(energy(99, 24, 25, false) == energy(12, 24, 25, false), "boost range");
+    Check(energy(12, 24, 25, true) == energy(0, 24, 25, true), "boost during playback");
+    Check(energy(12, 100, 150, false) == energy(0, 100, 150, false), "idle noise boosted");
+    energy(12, 30000, 25, false);
+}
+
 void TestAutomaticGain() {
     GainControl gain(GainControl::Target::kSpeech);
     const auto process = [&](int amplitude, int frames, bool playback = false) {
@@ -237,6 +277,7 @@ int main() {
         TestMvdrAndPlaybackHold();
         TestAecDryAlignment();
         TestEchoRejection();
+        TestSpeechBoost();
         TestAutomaticGain();
         TestWakeGainAcrossCommand();
         return EXIT_SUCCESS;

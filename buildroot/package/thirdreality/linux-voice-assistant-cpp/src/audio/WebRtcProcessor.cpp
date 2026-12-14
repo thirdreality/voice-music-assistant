@@ -188,7 +188,8 @@ void SuppressSendspinResidual(rtc::ArrayView<std::int16_t> mic,
 
 WebRtcProcessor::CaptureResult WebRtcProcessor::ProcessCapture(
     rtc::ArrayView<std::int16_t> mic, rtc::ArrayView<std::int16_t> wake,
-    rtc::ArrayView<const std::int16_t> render, rtc::ArrayView<std::int16_t> linear, bool render_hold) {
+    rtc::ArrayView<const std::int16_t> render, rtc::ArrayView<std::int16_t> linear, bool render_hold,
+    int speech_boost_db) {
     CaptureResult result;
     if (wake.size() != mic.size() || (!render.empty() && render.size() != mic.size())) {
         LVA_LOGE(kTag, "capture, wake and render sample counts differ");
@@ -213,6 +214,7 @@ WebRtcProcessor::CaptureResult WebRtcProcessor::ProcessCapture(
     std::copy(mic.begin(), mic.end(), wake.begin());
     if (suppress_residual) SuppressSendspinResidual(mic, render);
     result.wake_gain = wake_gain_.Process(wake.data(), wake.size(), result.playback_active);
+    speech_gain_.SetSpeechBoostDb(speech_boost_db);
     result.speech_gain = speech_gain_.Process(mic.data(), mic.size(), result.playback_active);
     return result;
 }
