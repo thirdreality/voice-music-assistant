@@ -204,6 +204,10 @@ class Satellite {
     // Repeated HA events must not postpone a pending wait.
     std::chrono::steady_clock::time_point ha_wait_deadline_{};
     std::chrono::steady_clock::time_point ha_last_audio_at_{};
+    // Local event receipt times, never mixed with timestamps from HA.
+    std::chrono::steady_clock::time_point ha_vad_end_at_{};
+    std::chrono::steady_clock::time_point ha_stt_end_at_{};
+    bool ha_audio_delivered_ = false;
     bool ha_user_speaking_ = false;  // main thread; HA VAD_START to VAD_END
     bool ha_run_started_ = false;
     enum class AnnouncementHaEvents { kNormal, kWaitForRequest, kWaitForRunStart };

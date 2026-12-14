@@ -489,6 +489,9 @@ void Satellite::OpenStreamToHa(const std::string& wake_word_phrase, const Pendin
     ArmHaWatchdog(kHaStartTimeout);
     ha_run_started_ = false;
     ha_user_speaking_ = false;
+    ha_vad_end_at_ = {};
+    ha_stt_end_at_ = {};
+    ha_audio_delivered_ = false;
     ha_last_audio_at_ = std::chrono::steady_clock::now();
     ha_wait_deadline_ = ha_last_audio_at_ + kHaSpeechStartTimeout;
 }
@@ -553,6 +556,7 @@ void Satellite::PumpAudioToHa() {
                                got * sizeof(std::int16_t));
         }
         if (state_.broadcast(lva::proto::kIdVoiceAssistantAudio, audio_msg)) {
+            ha_audio_delivered_ = true;
             ha_last_audio_at_ = std::chrono::steady_clock::now();
             if (first_audio_pending_) {
                 first_audio_pending_ = false;
@@ -634,6 +638,9 @@ void Satellite::BeginListening() {
     ArmHaWatchdog(kHaStartTimeout);
     ha_run_started_ = false;
     ha_user_speaking_ = false;
+    ha_vad_end_at_ = {};
+    ha_stt_end_at_ = {};
+    ha_audio_delivered_ = false;
     ha_last_audio_at_ = std::chrono::steady_clock::now();
     ha_wait_deadline_ = ha_last_audio_at_ + kHaSpeechStartTimeout;
 }
@@ -1099,8 +1106,13 @@ void Satellite::OnVoiceEvent(
                 speech_active_ || UseLocalInput()) break;
             // Start a fresh transcription wait once. Duplicate VAD_END
             // events must not postpone a stuck recognizer indefinitely.
-            ha_wait_deadline_ = std::chrono::steady_clock::now() +
-                                kHaTranscriptionTimeout;
+            ha_vad_end_at_ = std::chrono::steady_clock::now();
+            if (ha_audio_delivered_) {
+                LVA_LOGD(kTag, "last audio queued -> VAD_END: %.1f ms",
+                         std::chrono::duration<double, std::milli>(
+                             ha_vad_end_at_ - ha_last_audio_at_).count());
+            }
+            ha_wait_deadline_ = ha_vad_end_at_ + kHaTranscriptionTimeout;
             ArmHaWatchdog(kHaEventTimeout);
             LVA_LOGD(kTag, "STT_VAD_END — stop streaming; waiting for transcription");
             StopAudioStreaming();
@@ -1111,7 +1123,15 @@ void Satellite::OnVoiceEvent(
             if (!pipeline_active_ || speech_active_ || UseLocalInput()) break;
             ha_wait_deadline_ = {};
             ArmHaWatchdog(kHaEventTimeout);
-            LVA_LOGD(kTag, "STT_(VAD_)END — stop streaming");
+            if (ha_stt_end_at_ == std::chrono::steady_clock::time_point{}) {
+                ha_stt_end_at_ = std::chrono::steady_clock::now();
+                if (ha_vad_end_at_ != std::chrono::steady_clock::time_point{}) {
+                    LVA_LOGD(kTag, "VAD_END -> STT_END: %.1f ms",
+                             std::chrono::duration<double, std::milli>(
+                                 ha_stt_end_at_ - ha_vad_end_at_).count());
+                }
+            }
+            LVA_LOGD(kTag, "STT_END — stop streaming");
             StopAudioStreaming();
             lva::tr::Show(lva::tr::LedState::Thinking);
             break;
@@ -1121,6 +1141,12 @@ void Satellite::OnVoiceEvent(
             ha_user_speaking_ = false;
             if (pipeline_active_ && !speech_active_ && !UseLocalInput()) {
                 ArmHaWatchdog(kHaEventTimeout);
+            }
+            if (pipeline_active_ && !UseLocalInput() &&
+                ha_stt_end_at_ != std::chrono::steady_clock::time_point{}) {
+                LVA_LOGD(kTag, "STT_END -> INTENT_START: %.2f ms",
+                         std::chrono::duration<double, std::milli>(
+                             std::chrono::steady_clock::now() - ha_stt_end_at_).count());
             }
             LVA_LOGD(kTag, "INTENT_START");
             if (state_.preferences.thinking_sound != 0 &&

@@ -160,6 +160,29 @@ void TestTimer(bool wake_to_silence) {
     s.voice.StopLocalVoice();
 }
 
+void TestTranscriptionWait() {
+    Speaker s;
+    s.Wake();
+    s.foreground.Finish();
+    s.Event(VOICE_ASSISTANT_RUN_START);
+    s.Event(VOICE_ASSISTANT_STT_VAD_START);
+    std::int16_t pcm[1600]{};
+    s.input.Write(pcm, 1600);
+    s.voice.OnLoopTick();
+    const auto delivered = s.pcm_bytes;
+    Check(delivered > 0, "missing audio before VAD end");
+    s.Event(VOICE_ASSISTANT_STT_VAD_END);
+    s.Event(VOICE_ASSISTANT_STT_VAD_END);
+    s.input.Write(pcm, 1600);
+    s.voice.OnLoopTick();
+    Check(s.pcm_bytes == delivered && !s.voice.IsIdle(), "streamed while awaiting STT");
+    s.Event(VOICE_ASSISTANT_STT_END);
+    s.Event(VOICE_ASSISTANT_INTENT_START);
+    s.Event(VOICE_ASSISTANT_RUN_END);
+    s.voice.OnLoopTick();
+    Check(s.starts == 1 && s.voice.IsIdle(), "transcription left turn active");
+}
+
 void TestLateEvents(bool cancelled_before_start) {
     Speaker s;
     s.Wake();
@@ -436,6 +459,7 @@ void TestRoutedContinuation() {
 }  // namespace
 
 int main() {
+    TestTranscriptionWait();
     TestSingleWakeContinuation();
     TestRoutedContinuation();
     std::puts("PASS automatic follow-up, routed cooldown, buffered reply and mute");

@@ -13,6 +13,7 @@
 | 项目 | 结果 | 验证边界 |
 | --- | --- | --- |
 | #35、#5、#32 | 固件自带回放工具跑完 288 组。唤醒、增强、原始共 864 份输出与本地 QEMU 逐字节一致。201,600 帧中处理超过 10 ms 的帧为 0，最大 9.622 ms | 回放计时不含实际声学采集与网络传输。尚未验证真实远场或 xAI STT |
+| #37 | 真实 HA 本地 Whisper 对两次合成问时均完整转写，每次 1 个管线、1 个回答，无循环。0 / 6 dB 时，HA 的 VAD 结束到 STT 返回分别为 2440.86 / 2459.53 ms，STT 返回到意图启动为 0.41 / 0.42 ms。板端 debug 分段日志可读 | 每档仅 1 次，不足以评价增益对准确率或时延的影响 |
 
 语音与播放测试使用板上原版程序临时切换至隔离的 PulseAudio 虚拟输入、输出，测试音量 10%。合成口令为 “Okay Nabu, what time is it”。测试后已恢复默认 ALSA 服务、Okay Nabu、麦克风开启、原音量 50% 和全部 6 个设置的默认值。HA 与 MA 均空闲，无残余定时器。对真实 ALSA 四通道 16 kHz 采集连续抽样 300 次，全部为 RUNNING，应用读指针持续推进，观测的最大可读积压为 320 帧（20 ms，缓冲容量 500 ms）。未保存办公室录音。短时抽样无法证明长期零丢帧。
 
@@ -25,6 +26,7 @@
 | 顺序 | 优先级 | GitHub | 当前结论 | 下一项可验收结果 |
 | --- | --- | --- | --- | --- |
 | 1 | P0 | [#35](https://github.com/thirdreality/voice-music-assistant/issues/35)、[#5](https://github.com/thirdreality/voice-music-assistant/issues/5)、[#32](https://github.com/thirdreality/voice-music-assistant/issues/32) | 已加可选补偿，实机转写待测 | 区分全零、弱语音和选路差异，拿到同一命令的分段录音指标 |
+| 2 | P1 | [#37](https://github.com/thirdreality/voice-music-assistant/issues/37) | 已加分段计时，识别耗时待实测 | 分离上传尾部、VAD、识别和意图耗时 |
 | 8 | P2 | [PR #29](https://github.com/thirdreality/voice-music-assistant/pull/29) | 按要求暂缓，未纳入本轮 | 物理按键单次反馈，连续按键不叠音 |
 
 ### 1. 远场 STT 与全零音频
@@ -62,6 +64,15 @@
 2. 按[双麦测试方法](tr-afe-dual-mic-test.md)对齐原始麦克风、设备增强语音、上传双路与 HA 输入。记录 RMS、峰值、零样本率、削波率、VAD 起止、首词完整数和正确转写数。复核本机处理与 HA 处理两种选择。
 3. **全零**先查采集、静音、通道及 `volume_multiplier`。**增强后变弱**再比较降噪和增益限制。**设备输出正常而 HA 输入异常**优先查上传和选路。只在证据指向设备增益时评估有限幅的补偿设置，避免全局放大底噪。
 4. 用相同输入回放修前和修后版本，报告各组成功数及总数。弱语音应改善，同时检查近场削波、背景噪声误识别和播放误唤醒。麦克风静音期间不得检测或上传，已有音乐、TTS 和计时器应继续播放。
+
+### 2. 分解 STT 延迟
+
+按 [#37 完整事件列表](https://github.com/thirdreality/voice-music-assistant/issues/37)中每个事件自身的时间戳重算。HA Yellow、Faster Whisper 的这次记录从 VAD 结束到 STT 返回用了 **6.299 秒**，STT 返回到意图启动约 **0.37 毫秒**。发帖人同时升级了 HA 和固件，单条记录无法归因。
+
+- 固定同一段录音，先对比直接交给识别器和经过 Assist 两条路径，再分别更换固件或识别引擎。采集设备末包、HA VAD 结束、STT 返回、意图开始和 TTS 首声时间。
+- 同一时钟内计算分段耗时，冷启动与热运行分开。报告样本数、p50、p95 和空转写次数。确认瓶颈后再决定是否改设备端 VAD 或停流逻辑。
+
+**离线复测。** 仅在 debug 级别打印最近一次音频入队到 VAD_END、VAD_END 到 STT_END、STT_END 到 INTENT_START 的设备端间隔。每轮新请求和连续对话重新计时，缺失事件不补造时长。首段包含回调和传输影响，无法凭它推断 HA 收到末包的精确时刻。[turn_preemption.cpp](../buildroot/package/thirdreality/linux-voice-assistant-cpp/test/turn_preemption.cpp) 覆盖重复 VAD_END、等待转写期间无后续音频上传及单次收尾。未调整 VAD 或超时，尚无提速结论。
 
 ### 8. 按键提示音（暂缓）
 
