@@ -37,6 +37,9 @@ constexpr const char* kTag = "satellite";
 constexpr std::size_t kAudioPumpSamples = 1024;
 constexpr std::size_t kSamplesPerMs = 16;
 constexpr int kWakeHistoryMs = 2000;
+// Core's assist_pipeline.const.WAKE_WORD_COOLDOWN is per phrase.
+constexpr auto kHaWakeCooldown = std::chrono::seconds(2);
+static_assert(std::chrono::milliseconds(kWakeHistoryMs) >= kHaWakeCooldown);
 constexpr int kWakeCheckPreRollMs = 1500;
 constexpr auto kWakeCheckTimeout = std::chrono::seconds(4);
 
@@ -359,7 +362,11 @@ void Satellite::StartPipeline(const PendingWake& wake) {
     const std::string wake_word_phrase = WakeWordPhraseFor(wake.model_id);
     LVA_LOGI(kTag, "starting voice pipeline (wake='%s')",
              wake_word_phrase.c_str());
-    active_wake_phrase_ = wake_word_phrase;
+    // Core defaults to assistant 1 with no phrase. With two wake words it
+    // selects by phrase, and the order of the model IDs need not match the
+    // assistant slots. Preserve either phrase in that case.
+    active_wake_phrase_ = !local_voice && state_.preferences.active_wake_words.size() > 1
+        ? wake_word_phrase : std::string{};
     conversation_id_.clear();  // A fresh wake starts a new local conversation.
 
     refractory_until_ns_.store(now_ns + 2'000'000'000LL,
@@ -590,17 +597,29 @@ void Satellite::BeginListening() {
         CancelMicrophoneInput();
         return;
     }
-    // Drain stale mic audio captured during TTS playback before re-streaming.
-    mic_ring_.KeepLatest(0);
-    lva::tr::Show(lva::tr::LedState::Listening);
-    is_streaming_audio_ = true;
-    pipeline_active_    = true;
     if (!state_.broadcast || !state_.has_voice_client ||
         !state_.has_voice_client()) {
         LVA_LOGW(kTag, "no connected HA client; cannot continue listening");
         ResetHaPipeline("no connected HA client");
         return;
     }
+    // Drop TTS at the normal end of the settle delay. If Core still needs
+    // time before it accepts the routing phrase again, keep the user's first
+    // words in the capture ring and defer only the request and upload.
+    if (!buffering_followup_ || ha_question_answer_) {
+        mic_ring_.KeepLatest(0);
+        lva::tr::Show(lva::tr::LedState::Listening);
+    }
+    if (!active_wake_phrase_.empty() &&
+        std::chrono::steady_clock::now() < ha_phrase_ready_at_) {
+        buffering_followup_ = true;
+        continue_listen_at_ns_.store(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            ha_phrase_ready_at_.time_since_epoch()).count(), std::memory_order_release);
+        return;
+    }
+    buffering_followup_ = false;
+    is_streaming_audio_ = true;
+    pipeline_active_    = true;
     ::VoiceAssistantRequest req;
     req.set_start(true);
     req.mutable_audio_settings()->set_volume_multiplier(1.0f);
@@ -641,6 +660,7 @@ bool Satellite::ScheduleContinuedListening(const char* reason) {
             std::memory_order_release, std::memory_order_relaxed)) {
         return true;  // Already scheduled; do not postpone or end the turn.
     }
+    buffering_followup_ = false;
     lva::tr::Show(lva::tr::LedState::Thinking);
     LVA_LOGI(kTag, "%s — continuing conversation after %lld ms", reason,
              static_cast<long long>(state_.continue_conversation_delay_ns / 1'000'000));
@@ -1015,6 +1035,12 @@ void Satellite::OnVoiceEvent(
             return;
         }
     }
+    // STT_START follows phrase acceptance, which wake verification may delay.
+    // RUN_START provides a fallback for servers that omit STT_START.
+    if (is_streaming_audio_ && !active_wake_phrase_.empty() &&
+        (event_type == kEvtRunStart || event_type == ::VOICE_ASSISTANT_STT_START)) {
+        ha_phrase_ready_at_ = std::chrono::steady_clock::now() + kHaWakeCooldown;
+    }
     switch (event_type) {
         case kEvtRunStart:
             ha_run_started_ = true;
@@ -1214,7 +1240,7 @@ void Satellite::OnLoopTick() {
                 lva::tr::Show(lva::tr::LedState::Idle);
                 Unduck();
             } else {
-                LVA_LOGI(kTag, "settle delay elapsed — listening");
+                if (!buffering_followup_) LVA_LOGI(kTag, "settle delay elapsed — listening");
                 BeginListening();
             }
         }

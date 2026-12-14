@@ -190,7 +190,10 @@ class Satellite {
     std::uint64_t foreground_playback_ = 0;  // main loop, including player completions
     std::string tts_url_;
     bool   tts_played_         = false;
+    // Only multi-wake configurations need a phrase to route HA follow-ups.
     std::string active_wake_phrase_;
+    std::chrono::steady_clock::time_point ha_phrase_ready_at_{};
+    bool buffering_followup_ = false;
 
     std::atomic<std::int64_t> continue_listen_at_ns_{0};
 

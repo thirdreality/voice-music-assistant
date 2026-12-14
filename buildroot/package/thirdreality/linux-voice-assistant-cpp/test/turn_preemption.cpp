@@ -66,6 +66,7 @@ struct Speaker {
     Player foreground, music;
     satellite::Satellite voice{state, input, engine, &foreground, music, {}};
     int starts = 0, stops = 0, completions = 0;
+    VoiceAssistantRequest last_start;
     size_t pcm_bytes = 0;
 
     Speaker() {
@@ -77,8 +78,11 @@ struct Speaker {
                 pcm_bytes += audio.data().size() + audio.data2().size();
             }
             if (type == proto::kIdVoiceAssistantRequest) {
-                if (static_cast<const VoiceAssistantRequest&>(msg).start()) ++starts;
-                else ++stops;
+                const auto& request = static_cast<const VoiceAssistantRequest&>(msg);
+                if (request.start()) {
+                    last_start = request;
+                    ++starts;
+                } else ++stops;
             } else if (type == proto::kIdVoiceAssistantAnnounceFinished) {
                 ++completions;
             }
@@ -89,9 +93,14 @@ struct Speaker {
         voice.OnWakeDetected("test", 0.99f);
         voice.OnLoopTick();
     }
-    void Event(VoiceAssistantEvent type, std::string url = {}) {
+    void Event(VoiceAssistantEvent type, std::string url = {}, bool follow = false) {
         VoiceAssistantEventResponse msg;
         msg.set_event_type(type);
+        if (follow) {
+            auto* field = msg.add_data();
+            field->set_name("continue_conversation");
+            field->set_value("1");
+        }
         if (!url.empty()) {
             auto* field = msg.add_data();
             field->set_name("url");
@@ -348,9 +357,88 @@ void MuteDuringSettle() {
     Check(s.starts == 1 && s.stops == 1 && s.pcm_bytes == 0, "muted wait left a question pending");
     Check(s.voice.IsIdle(), "muted question did not return to idle");
 }
+
+void HaReply(Speaker& s, bool tts) {
+    s.Event(VOICE_ASSISTANT_RUN_START);
+    s.Event(VOICE_ASSISTANT_STT_START);
+    s.Event(VOICE_ASSISTANT_STT_END);
+    s.Event(VOICE_ASSISTANT_INTENT_END, {}, true);
+    if (tts) s.Event(VOICE_ASSISTANT_TTS_END, "short-reply");
+    s.Event(VOICE_ASSISTANT_RUN_END);
+}
+
+void TestSingleWakeContinuation() {
+    Speaker s;
+    s.state.preferences.active_wake_words = {"test"};
+    s.Wake();
+    Check(s.starts == 1 && s.last_start.wake_word_phrase() == "test", "missing real wake");
+    s.foreground.Finish();
+    for (bool tts : {false, true}) {
+        const int before = s.starts;
+        HaReply(s, tts);
+        if (tts) s.foreground.Finish();
+        s.voice.OnLoopTick();
+        Check(s.starts == before + 1 && s.last_start.wake_word_phrase().empty() &&
+              s.last_start.wake_word_id().empty() && !s.last_start.wake_word_audio_bytes() &&
+              !s.last_start.wake_word_audio_bytes2(), "continuation repeated a real wake");
+    }
+}
+
+void TestRoutedContinuation() {
+    Speaker s, slow, disconnected;
+    for (auto* speaker : {&s, &slow, &disconnected}) {
+        speaker->state.preferences.active_wake_words = {"other", "test"};
+        speaker->Wake();
+        speaker->foreground.Finish();
+    }
+    HaReply(slow, true);  // Keep playing until after the cooldown.
+    std::int16_t old_audio[80]{}, reply[320]{};
+    HaReply(disconnected, false);
+    disconnected.voice.OnLoopTick();
+    disconnected.input.Write(reply, 320);
+    disconnected.voice.OnVoiceUnsubscribed();
+    Check(disconnected.input.Size() == 0, "unsubscribe retained a pending answer");
+
+    HaReply(s, true);
+    s.input.Write(old_audio, 80);
+    s.foreground.Finish();
+    const auto started = std::chrono::steady_clock::now();
+    s.voice.OnLoopTick();
+    Check(s.input.Size() == 0, "TTS leaked into the pending answer");
+    s.input.Write(reply, 320);
+    s.voice.OnLoopTick();
+    Check(s.starts == 1 && s.pcm_bytes == 0, "second assistant started during cooldown");
+    std::this_thread::sleep_until(started + std::chrono::milliseconds(1500));
+    s.voice.OnLoopTick();
+    Check(s.starts == 1 && s.pcm_bytes == 0, "second assistant started too soon");
+    std::this_thread::sleep_until(started + std::chrono::milliseconds(2100));
+    s.voice.OnLoopTick();
+    Check(s.starts == 2 && s.last_start.wake_word_phrase() == "test" &&
+          s.pcm_bytes == sizeof(reply), "wrong assistant or lost early answer");
+    slow.foreground.Finish();
+    slow.voice.OnLoopTick();
+    Check(slow.starts == 2 && slow.last_start.wake_word_phrase() == "test",
+          "long TTS incurred another cooldown");
+    disconnected.voice.OnLoopTick();
+    Check(disconnected.voice.IsIdle() && disconnected.starts == 1 &&
+          disconnected.pcm_bytes == 0, "unsubscribed answer resumed");
+
+    HaReply(s, false);
+    s.voice.OnLoopTick();
+    Check(s.starts == 2, "third turn ignored renewed cooldown");
+    s.input.Write(reply, 320);
+    s.state.mic_muted = true;
+    s.voice.OnMicMuted();
+    s.voice.OnLoopTick();
+    Check(s.voice.IsIdle() && s.starts == 2 && s.input.Size() == 0 &&
+          s.pcm_bytes == sizeof(reply), "mute did not cancel pending answer");
+}
 }  // namespace
 
 int main() {
+    TestSingleWakeContinuation();
+    TestRoutedContinuation();
+    std::puts("PASS automatic follow-up, routed cooldown, buffered reply and mute");
     for (int i = 0; i < 10; ++i) {
         TestTimer(true);
         TestTimer(false);
