@@ -39,7 +39,7 @@ void Usage() {
     std::cerr << "Usage: afe_pcm_replay [options] legacy|delay-sum|mvdr INPUT.pcm PREFIX\n"
                  "Input: 16000 Hz S16_LE, interleaved mic0,mic1,ref0,ref1\n"
                  "Options: --mic 0|1 --ref 2,3|2|3|none --config FILE\n"
-                 "         --noise 0..4 --sendspin\n"
+                 "         --noise 0..4 --speech-boost-db 0..12 --sendspin\n"
                  "Output: PREFIX.wake.pcm, PREFIX.speech.pcm, PREFIX.reference.pcm (mono)\n";
 }
 
@@ -54,6 +54,7 @@ int Run(int argc, char** argv) {
         {"mic", required_argument, nullptr, 'm'},
         {"ref", required_argument, nullptr, 'r'},
         {"config", required_argument, nullptr, 'c'},
+        {"speech-boost-db", required_argument, nullptr, 'g'},
         {"noise", required_argument, nullptr, 'n'},
         {"sendspin", no_argument, nullptr, 's'},
         {"help", no_argument, nullptr, 'h'},
@@ -61,6 +62,7 @@ int Run(int argc, char** argv) {
     };
 
     const lva::state::Preferences defaults;
+    int speech_boost_db = defaults.speech_boost_db;
     int noise_level = defaults.mic_noise_suppression;
     std::array<int, 2> refs{2, 3};
     int mic = 0;
@@ -72,6 +74,7 @@ int Run(int argc, char** argv) {
             case 'm': mic = ParseInt(optarg, 0, 1); break;
             case 'r': refs = lva::audio::ParseAfeReferences(optarg); break;
             case 'c': calibration = optarg; break;
+            case 'g': speech_boost_db = ParseInt(optarg, 0, 12); break;
             case 'n': noise_level = ParseInt(optarg, 0, 4); break;
             case 's': sendspin = true; break;
             case 'h': Usage(); return EXIT_SUCCESS;
@@ -146,11 +149,11 @@ int Run(int argc, char** argv) {
             output.reference_mic = a;
             const auto render = config.has_reference ? rtc::ArrayView<const std::int16_t>(ref)
                                                      : rtc::ArrayView<const std::int16_t>{};
-            const auto processed = legacy->ProcessCapture(a, output.wake, render, {}, hold_gain);
+            const auto processed = legacy->ProcessCapture(a, output.wake, render, {}, hold_gain, speech_boost_db);
             if (!processed.apm_ok) throw std::runtime_error("legacy capture processing failed");
             output.playback_active = processed.playback_active;
             output.speech = a;
-        } else if (!frontend->Process(a, b, ref, noise_level, output)) {
+        } else if (!frontend->Process(a, b, ref, noise_level, output, speech_boost_db)) {
             throw std::runtime_error("dual-mic AFE processing failed");
         }
         const auto elapsed = std::chrono::steady_clock::now() - start;

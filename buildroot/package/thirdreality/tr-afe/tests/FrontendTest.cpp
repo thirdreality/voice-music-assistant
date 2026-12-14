@@ -235,6 +235,7 @@ void TestSpeechBoost() {
     Check(energy(99, 24, 25, false) == energy(12, 24, 25, false), "boost range");
     Check(energy(12, 24, 25, true) == energy(0, 24, 25, true), "boost during playback");
     Check(energy(12, 100, 150, false) == energy(0, 100, 150, false), "idle noise boosted");
+    Check(energy(12, 0, 25, false) == 0, "nonzero silence");
     energy(12, 30000, 25, false);
 }
 
