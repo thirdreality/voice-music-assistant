@@ -51,7 +51,7 @@ std::string Trim(const std::string& s) {
 }
 
 // Greedy decoding can repeat a whole phrase until it hits the token limit.
-std::string CollapseRepeats(const std::string& text) {
+std::string CollapseRepeats(const std::string& text, bool short_reply) {
     constexpr std::string_view kDelimiters = " \t\r\n.,?!";
     auto normalized = text;
     for (char& c : normalized) {
@@ -64,6 +64,12 @@ std::string CollapseRepeats(const std::string& text) {
         const auto end = view.find_first_of(kDelimiters, begin);
         words.push_back(view.substr(begin, end - begin));
         begin = view.find_first_not_of(kDelimiters, end);
+    }
+    // A short follow-up can decode as "No... No.". Keep intentional word
+    // repetitions in commands, names and numbers outside this narrow case.
+    if (short_reply && words.size() > 1 && (words.front() == "yes" || words.front() == "no") &&
+        std::all_of(words.begin() + 1, words.end(), [&](auto word) { return word == words.front(); })) {
+        return text.substr(words.front().data() - view.data(), words.front().size());
     }
     for (std::size_t phrase = 2; phrase <= words.size() / 2; ++phrase) {
         const auto last = words[phrase - 1];
@@ -374,7 +380,8 @@ void WhisperStt::Transcribe() {
         text_.clear();
         return;
     }
-    text = CollapseRepeats(Trim(text));
+    const bool short_reply = !guard_wake_chime_ && activity.end - activity.start <= kSampleRate;
+    text = CollapseRepeats(Trim(text), short_reply);
     if (IsNonSpeech(text)) text.clear();
     text_ = std::move(text);
 

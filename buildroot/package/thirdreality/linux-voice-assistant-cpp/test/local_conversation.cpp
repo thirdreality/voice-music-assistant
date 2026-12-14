@@ -171,8 +171,7 @@ void ShortAnswer(audio::WhisperStt& engine, const std::string& input, const char
         Check(engine.IsFinal(), "short answer never reached the decoder after trailing silence");
         const auto result = engine.Result();
         std::fprintf(stderr, "short reply at %d ms -> %s\n", delay_ms, result.c_str());
-        // Whisper may repeat the word or punctuate it differently. Reject
-        // transcripts containing any other word (including partial words).
+        // Punctuation may vary, but a short answer must reach HA exactly once.
         std::string token;
         unsigned matches = 0;
         for (unsigned char c : result + " ") {
@@ -183,7 +182,7 @@ void ShortAnswer(audio::WhisperStt& engine, const std::string& input, const char
                 ++matches;
             }
         }
-        Check(matches != 0, "short answer produced no transcript");
+        Check(matches == 1, "expected one short answer");
     }
 }
 void PlaybackOnly(audio::WhisperStt& engine) {
