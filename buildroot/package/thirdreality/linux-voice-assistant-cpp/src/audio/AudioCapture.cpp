@@ -463,23 +463,27 @@ void AudioCapture::ThreadLoopAlsa(std::uint64_t epoch) {
         test_take_started_ = true;
     }
     auto deadline = Clock::now() + kInputTimeout;
+    std::size_t filled = 0;
 
     while (!stop_requested_.load(std::memory_order_relaxed)) {
         if (pcm == nullptr || Clock::now() >= deadline ||
             mic_epoch_.load(std::memory_order_acquire) != epoch) break;
 
-        snd_pcm_sframes_t r = ::snd_pcm_readi(pcm, il.data(), period);
+        // Nonblocking reads can split a 10 ms period. Keep mic and reference
+        // interleaved until complete. Reopening on a mute edge drops the prefix.
+        snd_pcm_sframes_t r = ::snd_pcm_readi(pcm, il.data() + filled * nch, period - filled);
         const bool record_test_frame = test_capture_ && test_capture_->WantsFrame();
+        if (r == -EAGAIN || r == 0) {
+            const int wait = ::snd_pcm_wait(pcm, 50);
+            if (wait >= 0) continue;
+            r = wait;
+        }
+        if (r == -EINTR) continue;
         if (r < 0) {
             const int err = static_cast<int>(r);
-            if (err == -EAGAIN) {
-                const int wait = ::snd_pcm_wait(pcm, 50);
-                if (wait < 0 && wait != -EINTR && wait != -EPIPE) break;
-                continue;
-            }
             // snd_pcm_recover may sleep indefinitely while resuming a suspended
             // device. Reopen after suspend through the bounded outer retry instead.
-            if (err == -EPIPE || err == -EINTR) {
+            if (err == -EPIPE) {
                 if (!stop_requested_.load(std::memory_order_relaxed)) {
                     LVA_LOGW(kTag, "alsa readi %s; recovering",
                              ::snd_strerror(err));
@@ -491,6 +495,7 @@ void AudioCapture::ThreadLoopAlsa(std::uint64_t epoch) {
                     break;
                 }
                 // After an xrun mic/ref are misaligned; reset the AEC.
+                filled = 0;
                 if (processor_ != nullptr && have_ref) {
                     processor_->ResetEcho();
                 }
@@ -502,18 +507,9 @@ void AudioCapture::ThreadLoopAlsa(std::uint64_t epoch) {
             }
             break;
         }
-        if (static_cast<std::size_t>(r) != period) {
-            // Zero-padding a short read would desync the AEC.
-            if (!stop_requested_.load(std::memory_order_relaxed)) {
-                LVA_LOGW(kTag, "alsa short read: %ld/%zu frames; skipping",
-                         static_cast<long>(r), period);
-            }
-            if (processor_ != nullptr && have_ref) {
-                processor_->ResetEcho();
-            }
-            reset_frontend = true;
-            continue;
-        }
+        filled += static_cast<std::size_t>(r);
+        if (filled < period) continue;
+        filled = 0;
 
         deadline = Clock::now() + kInputTimeout;
         read_frames_ = true;

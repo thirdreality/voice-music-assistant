@@ -18,8 +18,10 @@ using namespace std::chrono_literals;
 using lva::audio::AudioCapture;
 using lva::audio::PcmRingBuffer;
 namespace {
-enum class Input { silence, speech, failed, stalled };
+enum class Input { silence, speech, failed, stalled, fragmented, prefix };
 std::atomic<Input> input{Input::silence};
+// Capture worker only. A new stream starts at the beginning of the sequence.
+unsigned fragment_index = 0, next_frame = 0;
 std::atomic<bool> fail_open{false};
 std::atomic<int> opens{0}, handles{0}, reads{0};
 
@@ -154,7 +156,26 @@ void TestPulseBoundary(bool mute_first, unsigned old_samples) {
     pulse_edge = false;
 }
 
-void TestAlsaBoundary(bool mute_first) {
+void TestAlsaFragments() {
+    PcmRingBuffer ring(16000, PcmRingBuffer::Channels::kStereo);
+    AudioCapture::Options options;
+    options.backend = AudioCapture::Backend::kAlsa;
+    options.alsa_device = "null";
+    options.mic_channel = 1;
+    AudioCapture capture(options, ring);
+    input = Input::fragmented;
+    assert(capture.Start());
+    Wait([] { return input == Input::stalled; });
+    capture.Stop();
+    // Only the 32 frames before the xrun are discarded. The raw mic lane
+    // must retain every subsequent sample in order, across all short reads.
+    std::array<std::int16_t, 4 * 160 * 2> pcm;
+    assert(ring.Size() == pcm.size());
+    assert(ring.Read(pcm.data(), pcm.size()) == pcm.size());
+    for (int i = 0; i < 4 * 160; ++i) assert(pcm[2 * i + 1] == 33 + i);
+}
+
+void TestAlsaBoundary(bool mute_first, bool partial = false) {
     PcmRingBuffer ring(16000, PcmRingBuffer::Channels::kStereo);
     AudioCapture::Options options;
     options.backend = AudioCapture::Backend::kAlsa;
@@ -162,10 +183,10 @@ void TestAlsaBoundary(bool mute_first) {
     options.ref_channels = {-1, -1};
     AudioCapture capture(options, ring);
     capture.SetMicMuted(mute_first);
-    input = Input::speech;
+    input = partial ? Input::prefix : Input::speech;
     release_read = false;
     frozen = false;
-    freeze_next = true;
+    freeze_next = !partial;
     assert(capture.Start());
     Wait([] { return frozen.load(); });
     if (!mute_first) capture.SetMicMuted(true);
@@ -233,6 +254,7 @@ extern "C" int __wrap_snd_pcm_open(snd_pcm_t** pcm, const char* name, snd_pcm_st
     ++opens;
     if (fail_open) return -ENODEV;
     const int rc = __real_snd_pcm_open(pcm, name, stream, mode);
+    fragment_index = next_frame = 0;
     if (rc >= 0) assert(handles.fetch_add(1) == 0);
     return rc;
 }
@@ -248,6 +270,27 @@ extern "C" snd_pcm_sframes_t __wrap_snd_pcm_readi(snd_pcm_t*, void* data, snd_pc
     PauseForEdge();
     if (mode == Input::failed) return -ENODEV;
     if (mode == Input::stalled) return -EAGAIN;
+    if (mode == Input::prefix) {
+        // Change the mute epoch while the next read would complete this period.
+        input = Input::speech;
+        freeze_next = true;
+        frames = 32;
+    }
+    if (mode == Input::fragmented) {
+        constexpr int chunks[] = {32, -EPIPE, 32, -EAGAIN, 0, -EINTR, 64, 64,
+                                  96, 64, 128, 32, 23, 41, 96};
+        if (fragment_index == std::size(chunks)) {
+            input = Input::stalled;
+            return -EAGAIN;
+        }
+        const int count = chunks[fragment_index++];
+        if (count <= 0) return count;
+        assert(static_cast<unsigned>(count) <= frames);
+        auto* pcm = static_cast<std::int16_t*>(data);
+        std::fill_n(pcm, 4 * count, 0);
+        for (int i = 0; i < count; ++i) pcm[4 * i + 1] = ++next_frame;
+        return count;
+    }
     std::fill_n(static_cast<std::int16_t*>(data), frames * 4, mode == Input::silence ? 0 : 12000);
     return static_cast<snd_pcm_sframes_t>(frames);
 }
@@ -259,6 +302,7 @@ int main(int argc, char**) {
         TestPulseBoundary(false, 800);
         TestPulseBoundary(false, 2400);
     } else {
+        TestAlsaFragments();
         for (int i = 0; i < 10; ++i) {
             TestAlsa(Input::failed, true);
             TestAlsa(Input::failed, false);
@@ -266,6 +310,8 @@ int main(int argc, char**) {
         }
         TestAlsaBoundary(true);
         TestAlsaBoundary(false);
+        TestAlsaBoundary(true, true);
+        TestAlsaBoundary(false, true);
         TestLocalStall();
     }
     std::cout << "PASS\n";

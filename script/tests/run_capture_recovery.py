@@ -87,4 +87,4 @@ monitor_loop() {
                 watchdog.cancel()
     finally:
         stop_server(server)
-    print("Capture recovery: 10 open failures, 10 read failures, 10 timeouts, local STT stall, Pulse reconnect and five mic privacy boundaries passed")
+    print("Capture recovery: ALSA fragments and xrun, 10 open failures, 10 read failures, 10 timeouts, local STT stall, Pulse reconnect and seven mic privacy boundaries passed")
