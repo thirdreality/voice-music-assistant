@@ -35,6 +35,8 @@ class Preferences {
     std::optional<double> wake_word_2_sensitivity;
     std::optional<double> stop_word_sensitivity;
 
+    int speech_boost_db = 0;  // 0..12, processed speech only
+
     // WebRTC noise suppression, 0 = off, 1..4 = suppression strength.
     int mic_noise_suppression = 2;
 

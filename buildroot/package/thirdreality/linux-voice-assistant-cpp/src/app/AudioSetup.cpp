@@ -160,6 +160,7 @@ bool Application::SetupAudio() {
     LVA_LOGI(kTag, "capture backend=%s afe=%s aec=%s", use_alsa_backend ? "alsa" : "pulse",
              cli.capture_afe.c_str(), aec_enabled ? "enabled" : "disabled");
 
+    audio_capture->SetSpeechBoostDb(state.preferences.speech_boost_db);
     audio_capture->SetAfeNoiseLevel(state.preferences.mic_noise_suppression);
     if (!cap_opts.afe) {
         webrtc_processor = std::make_unique<lva::audio::WebRtcProcessor>(

@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "app/Application.h"
+#include "audio/AudioCapture.h"
 #include "audio/LibMpvPlayer.h"
 #include "audio/WebRtcProcessor.h"
 #include "entities/EventEntity.h"
@@ -275,6 +276,25 @@ void Application::RegisterEntities() {
 
     auto network_switch = std::make_unique<lva::entities::NetworkSwitchEntity>(next_key++, state);
     network_switch_ptr = RegisterEntity(state, std::move(network_switch));
+
+    state.entities.push_back(std::make_unique<lva::entities::NumberEntity>(
+        next_key++, lva::entities::NumberEntity::Config{
+                        .object_id = "speech_boost_db",
+                        .display_name = "STT Speech Boost (dB)",
+                        .icon = "mdi:microphone-plus",
+                        .min_value = 0.0,
+                        .max_value = 12.0,
+                        .step = 1.0,
+                        .mode_enum = 1,
+                        .getter = [this] { return state.preferences.speech_boost_db; },
+                        .setter = [this](double v) {
+                            const int db = static_cast<int>(v + 0.5);
+                            if (state.preferences.speech_boost_db == db) return;
+                            state.preferences.speech_boost_db = db;
+                            if (audio_capture) audio_capture->SetSpeechBoostDb(db);
+                            if (!state.SavePreferences()) LVA_LOGW(kTag, "cannot save STT boost");
+                        },
+                    }));
 
     LVA_LOGI(kTag, "registered %zu entities", state.entities.size());
 

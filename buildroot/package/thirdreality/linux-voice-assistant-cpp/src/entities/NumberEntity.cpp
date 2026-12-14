@@ -46,6 +46,10 @@ void NumberEntity::OnCommand(const ::google::protobuf::MessageLite& request,
     if (cmd.key() != key()) return;
 
     const double new_value = cmd.state();
+    if (!(new_value >= cfg_.min_value && new_value <= cfg_.max_value)) {
+        OnSubscribeStates(sink);
+        return;
+    }
     LVA_LOGI(kTag, "command: %s -> %.4f", object_id().c_str(), new_value);
 
     if (cfg_.setter) {

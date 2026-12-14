@@ -14,6 +14,9 @@ aarch64, Buildroot).
   "Local voice backend")
 - MicroWakeWord and OpenWakeWord (TFLite C runtime, dlopen)
 - Automatic microphone gain and peak limiting for wake words and speech.
+  STT Speech Boost adds 0–12 dB (default 0) to detected speech on the
+  processed channel outside playback. Wake detection and the raw microphone
+  channel are unchanged. Select device processing to use this adjustment.
   WebRTC noise suppression and ALSA echo cancellation with hardware loopback.
   PulseAudio capture is available as a fallback.
 - One HA media player for mpv (HA media, TTS, announcements) and
@@ -38,6 +41,7 @@ aarch64, Buildroot).
 | Stop Word Sensitivity | `stop_word_sensitivity` |
 | Continue Conversation Delay | `continue_conversation_delay` |
 | Mic Noise Suppression | `mic_noise` |
+| STT Speech Boost (dB) | `speech_boost_db` |
 | Speech Processing | `speech_processing` |
 | Speech Rate (Local TTS) | `speech_rate` |
 | Sendspin | `sendspin` |

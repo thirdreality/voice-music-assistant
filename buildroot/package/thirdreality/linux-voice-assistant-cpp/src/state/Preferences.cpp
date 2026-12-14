@@ -193,6 +193,10 @@ void PopulateFromJson(Preferences& out,
         if (*it == 1 || *it == true || *it == "1") out.mic_mute = 1;
         if (*it == 0 || *it == false || *it == "0") out.mic_mute = 0;
     }
+    if (const auto it = obj.find("speech_boost_db"); it != obj.end() && it->is_number_integer()) {
+        const double db = it->get<double>();
+        if (db >= 0 && db <= 12) out.speech_boost_db = static_cast<int>(db);
+    }
     if (const auto it = obj.find("mic_noise_suppression"); it != obj.end()) {
         out.mic_noise_suppression = CoerceInt(*it, out.mic_noise_suppression);
     }
@@ -258,6 +262,7 @@ void ApplyToJson(const Preferences& prefs, nlohmann::json& obj) {
         }
     }
 
+    obj["speech_boost_db"] = prefs.speech_boost_db;
     obj["mic_noise_suppression"] = prefs.mic_noise_suppression;
 
     auto store_optional_double = [&](const char* key,
@@ -376,6 +381,7 @@ bool Preferences::SaveFields(const std::filesystem::path& storage_path,
 
 std::set<std::string> Preferences::AllFields() {
     return {"active_wake_types", "active_wake_words", "volume", "thinking_sound", "mic_mute", "mic_noise_suppression",
+            "speech_boost_db",
             "wake_word_1_sensitivity", "wake_word_2_sensitivity", "stop_word_sensitivity",
             "continue_conversation_delay", "voice_backend", "tts_rate", "sendspin_enabled", "media_muted"};
 }
@@ -390,6 +396,7 @@ std::set<std::string> Preferences::ChangedFields(const Preferences& previous) co
     changed("volume", volume, previous.volume);
     changed("thinking_sound", thinking_sound, previous.thinking_sound);
     changed("mic_mute", mic_mute, previous.mic_mute);
+    changed("speech_boost_db", speech_boost_db, previous.speech_boost_db);
     changed("mic_noise_suppression", mic_noise_suppression, previous.mic_noise_suppression);
     changed("wake_word_1_sensitivity", wake_word_1_sensitivity, previous.wake_word_1_sensitivity);
     changed("wake_word_2_sensitivity", wake_word_2_sensitivity, previous.wake_word_2_sensitivity);
