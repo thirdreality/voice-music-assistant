@@ -161,6 +161,11 @@ static int panic_notify(struct notifier_block *self,
 	return NOTIFY_DONE;
 }
 
+/* Each chain owns the next pointer in its notifier_block. */
+static struct notifier_block die_notifier = {
+	.notifier_call = panic_notify,
+};
+
 static struct notifier_block panic_notifier = {
 	.notifier_call	= panic_notify,
 };
@@ -282,7 +287,7 @@ static int aml_restart_probe(struct platform_device *pdev)
 		reboot_pm_init_ops();
 	}
 
-	ret = register_die_notifier(&panic_notifier);
+	ret = register_die_notifier(&die_notifier);
 	if (ret != 0) {
 		pr_err("%s,register die notifier failed,ret =%d!\n",
 		       __func__, ret);
@@ -293,6 +298,7 @@ static int aml_restart_probe(struct platform_device *pdev)
 	ret = atomic_notifier_chain_register(&panic_notifier_list,
 					     &panic_notifier);
 	if (ret != 0) {
+		unregister_die_notifier(&die_notifier);
 		pr_err("%s,register panic notifier failed,ret =%d!\n",
 		       __func__, ret);
 		return ret;

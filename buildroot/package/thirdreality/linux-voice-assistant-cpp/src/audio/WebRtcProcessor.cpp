@@ -69,7 +69,7 @@ void WebRtcProcessor::SetNoiseLevel(int ns_level) {
     std::lock_guard<std::mutex> lk(apm_mutex_);
     if (ns_level == ns_level_) return;
     ns_level_  = ns_level;
-    LVA_LOGI(kTag, "noise level updated: ns=%d aec=%d", ns_level_, aec_enabled_ ? 1 : 0);
+    LVA_LOGD(kTag, "noise level updated: ns=%d aec=%d", ns_level_, aec_enabled_ ? 1 : 0);
     RebuildLocked();
 }
 
@@ -148,7 +148,7 @@ void WebRtcProcessor::RebuildLocked() {
 
     ApplyConfigLocked(aec_enabled_ && playback_sources_.load(std::memory_order_relaxed) != 0);
 
-    LVA_LOGI(kTag,
+    LVA_LOGD(kTag,
              "initialized (aec_cfg=%d, echo_on=%d, ns=%d, hpf=%d)",
              aec_enabled_ ? 1 : 0,
              echo_on_applied_ ? 1 : 0,
@@ -240,26 +240,21 @@ bool WebRtcProcessor::ReadLinearOutputLocked(rtc::ArrayView<std::int16_t> output
 void WebRtcProcessor::ResetEcho() {
     std::lock_guard<std::mutex> lk(apm_mutex_);
     if (!aec_enabled_) return;
+    LVA_LOGD(kTag, "resetting echo canceller");
 #ifdef LVA_DIAG_LOG
+    const bool debug = lva::log::GetLevel() == lva::log::Level::kDebug;
+    const long rss_before = debug ? lva::memprobe::ReadRssAnonKb() : -1;
+#endif
+    RebuildLocked();
+#ifdef LVA_DIAG_LOG
+    if (!debug || !apm_) return;
     const auto now = std::chrono::steady_clock::now();
-    const long since_last_ms =
-        last_reset_.time_since_epoch().count() == 0
-            ? -1
-            : static_cast<long>(
-                  std::chrono::duration_cast<std::chrono::milliseconds>(
-                      now - last_reset_).count());
+    const auto since_last_ms = last_reset_ == std::chrono::steady_clock::time_point{}
+        ? -1 : std::chrono::duration_cast<std::chrono::milliseconds>(now - last_reset_).count();
     last_reset_ = now;
-    const long rss_before = lva::memprobe::ReadRssAnonKb();
-    LVA_LOGW(kTag,
-             "resetting echo canceller (post-xrun re-converge) "
-             "rebuilds=%u since_last=%ld ms RssAnon=%ld kB",
-             rebuild_count_, since_last_ms, rss_before);
-    RebuildLocked();
-    LVA_LOGI(kTag, "echo canceller rebuilt: RssAnon %ld -> %ld kB",
-             rss_before, lva::memprobe::ReadRssAnonKb());
-#else
-    LVA_LOGW(kTag, "resetting echo canceller (post-xrun re-converge)");
-    RebuildLocked();
+    LVA_LOGD(kTag, "echo canceller rebuilt: rebuilds=%u since_last=%lld ms RssAnon=%ld -> %ld kB",
+             rebuild_count_, static_cast<long long>(since_last_ms), rss_before,
+             lva::memprobe::ReadRssAnonKb());
 #endif
 }
 

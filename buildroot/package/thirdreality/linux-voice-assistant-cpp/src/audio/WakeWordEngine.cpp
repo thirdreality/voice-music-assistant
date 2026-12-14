@@ -1,5 +1,7 @@
 #include "audio/WakeWordEngine.h"
 
+#include <pthread.h>
+
 #include <chrono>
 #include <utility>
 #include <vector>
@@ -19,20 +21,20 @@ constexpr std::size_t kPopSamples = 1024;
 constexpr std::chrono::milliseconds kIdleSleep{10};
 }  // namespace
 
-WakeWordEngine::WakeWordEngine(PcmRingBuffer& ring) : ring_(ring) {}
+WakeWordEngine::WakeWordEngine(PcmRingBuffer& ring, Source source) : ring_(ring), source_(source) {}
 WakeWordEngine::~WakeWordEngine() { Stop(); }
 
 void WakeWordEngine::AddModel(std::shared_ptr<MicroWakeWord> model) {
     if (running_.load(std::memory_order_relaxed)) return;
     if (!model || !model->Ok()) return;
-    LVA_LOGI(kTag, "registered model: %s", model->config().id.c_str());
+    LVA_LOGD(kTag, "registered model: %s", model->config().id.c_str());
     models_.push_back(std::move(model));
 }
 
 void WakeWordEngine::AddOpenModel(std::shared_ptr<OpenWakeWord> model) {
     if (running_.load(std::memory_order_relaxed)) return;
     if (!model || !model->Ok()) return;
-    LVA_LOGI(kTag, "registered open model: %s", model->config().id.c_str());
+    LVA_LOGD(kTag, "registered open model: %s", model->config().id.c_str());
     open_models_.push_back(std::move(model));
 }
 
@@ -99,7 +101,7 @@ bool WakeWordEngine::Start() {
     stop_requested_.store(false, std::memory_order_relaxed);
     running_.store(true, std::memory_order_relaxed);
     thread_ = std::thread([this] { ThreadLoop(); });
-    LVA_LOGI(kTag, "started (%zu micro + %zu open model(s))",
+    LVA_LOGD(kTag, "started (%zu micro + %zu open model(s))",
              models_.size(), open_models_.size());
     return true;
 }
@@ -112,7 +114,20 @@ void WakeWordEngine::Stop() {
     features_.reset();
 }
 
+void WakeWordEngine::NotifyDetection(const std::string& model_id, float prob,
+                                     std::optional<std::size_t> capture_end) {
+    total_detections_.fetch_add(1, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lk(cb_mtx_);
+    if (!on_detected_ || discard_history_.load(std::memory_order_acquire)) return;
+    try {
+        on_detected_(source_, model_id, prob, capture_end);
+    } catch (...) {
+        LVA_LOGE(kTag, "detection callback failed for %s", model_id.c_str());
+    }
+}
+
 void WakeWordEngine::ThreadLoop() {
+    ::pthread_setname_np(::pthread_self(), source_ == Source::kLinearAec ? "lva-wake-aec" : "lva-wake");
     std::vector<std::int16_t> chunk(kPopSamples);
     std::vector<float> feature_buf;
     feature_buf.reserve(MicroFeatures::kFeatureSize * 16);
@@ -162,12 +177,7 @@ void WakeWordEngine::ThreadLoop() {
                 for (auto& model : active_micro) {
                     float last_prob = 0.0f;
                     if (model->Process(feature_buf.data(), frames, &last_prob)) {
-                        total_detections_.fetch_add(1, std::memory_order_relaxed);
-                        std::lock_guard<std::mutex> lk(cb_mtx_);
-                        if (on_detected_ && !discard_history_.load(std::memory_order_acquire)) {
-                            try { on_detected_(model->config().id, last_prob, capture_end); }
-                            catch (...) {}
-                        }
+                        NotifyDetection(model->config().id, last_prob, capture_end);
                     }
                 }
             }
@@ -181,12 +191,7 @@ void WakeWordEngine::ThreadLoop() {
                     float last_prob = 0.0f;
                     if (model->Process(oww_embeddings.data(),
                                        oww_embeddings.size(), &last_prob)) {
-                        total_detections_.fetch_add(1, std::memory_order_relaxed);
-                        std::lock_guard<std::mutex> lk(cb_mtx_);
-                        if (on_detected_ && !discard_history_.load(std::memory_order_acquire)) {
-                            try { on_detected_(model->config().id, last_prob, capture_end); }
-                            catch (...) {}
-                        }
+                        NotifyDetection(model->config().id, last_prob, capture_end);
                     }
                 }
             }

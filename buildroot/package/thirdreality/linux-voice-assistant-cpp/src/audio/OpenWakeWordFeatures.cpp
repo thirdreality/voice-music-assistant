@@ -41,7 +41,7 @@ bool OpenWakeWordFeatures::Load(const std::filesystem::path& models_dir) {
     }
 
     ok_ = true;
-    LVA_LOGI(kTag, "loaded mel+embedding models from %s",
+    LVA_LOGD(kTag, "loaded mel+embedding models from %s",
              models_dir.c_str());
     return true;
 }
@@ -79,11 +79,10 @@ void OpenWakeWordFeatures::Process(const std::int16_t* samples,
         if (mel_out_size == 0) continue;
         const int mel_floats = static_cast<int>(mel_out_size / sizeof(float));
         if (mel_floats < kNumMels) continue;
-        static bool mel_logged = false;
-        if (!mel_logged) {
-            LVA_LOGI(kTag, "mel output: %zu bytes (%d floats, %d windows)",
+        if (!mel_logged_ && lva::log::GetLevel() == lva::log::Level::kDebug) {
+            LVA_LOGD(kTag, "mel output: %zu bytes (%d floats, %d windows)",
                      mel_out_size, mel_floats, mel_floats / kNumMels);
-            mel_logged = true;
+            mel_logged_ = true;
         }
         std::vector<float> mel_out(mel_floats);
         mel_runtime_.CopyOutput(0, mel_out.data(), mel_out_size);

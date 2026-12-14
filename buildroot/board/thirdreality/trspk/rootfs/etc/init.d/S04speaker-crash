@@ -1,0 +1,110 @@
+#!/bin/sh
+# rcS mounts /data and pivots the overlay before starting the numbered scripts.
+# Keep at most one private snapshot of each kind. Never consume ramoops records.
+umask 077
+store=/sys/fs/pstore
+archive=/data/speaker-crash
+dirty=0
+
+prepare_archive() {
+    grep -q ' /data ' /proc/mounts || return 1
+    [ ! -L "$archive" ] && mkdir -p "$archive" && chmod 700 "$archive"
+}
+
+save_record() {
+    dest="$archive/${1##*/}"
+    [ -s "$1" ] || return 0
+    cmp -s "$1" "$dest" && return 0
+    # A record can be compressed. Keep the original bytes and filename.
+    if cat "$1" > "$dest.new" && mv -f "$dest.new" "$dest"; then
+        dirty=1
+        return 0
+    fi
+    rm -f "$dest.new"
+    echo "speaker-crash: could not save ${1##*/}" >&2
+    return 1
+}
+
+boot_records() {
+    # Only retain the reset reason, never the rest of the boot arguments.
+    reason=$(awk '{for (i=1; i<=NF; ++i) if ($i ~ /^reboot_mode=(kernel_panic|watchdog_reboot)$/) print $i}' /proc/cmdline)
+    mounted=0
+    if [ -d "$store" ] && { grep -q " $store pstore " /proc/mounts ||
+        mount -t pstore -o nodev,nosuid,noexec pstore "$store"; }; then
+        mounted=1
+    fi
+    if [ -n "$reason" ]; then
+        prepare_archive || return 1
+        # An empty or unavailable pstore is itself useful evidence. List the
+        # records seen this boot to disambiguate older files in the archive.
+        records=
+        if [ "$mounted" = 1 ]; then
+            for file in "$store"/dmesg-ramoops-* "$store"/console-ramoops-*; do
+                [ ! -s "$file" ] || records="$records ${file##*/}"
+            done
+        fi
+        save_report last-reset.log "$reason pstore_mounted=$mounted records=$records" || return 1
+    fi
+    [ "$mounted" = 1 ] || return 1
+    # ramoops also supplies console records on clean boots. Do not write one
+    # to flash on every power cycle or replace the last panic with a clean boot.
+    for file in "$store"/dmesg-ramoops-*; do
+        [ -s "$file" ] || continue
+        prepare_archive || return 1
+        save_record "$file" || return 1
+    done
+    if [ -n "$reason" ]; then
+        for file in "$store"/console-ramoops-*; do
+            save_record "$file" || return 1
+        done
+    fi
+}
+
+save_report() {
+    dest="$archive/$1"
+    if { cat /proc/sys/kernel/random/boot_id && printf '%s\n' "$2"; } > "$dest.new" &&
+        mv -f "$dest.new" "$dest"; then
+        dirty=1
+        return 0
+    fi
+    rm -f "$dest.new"
+    return 1
+}
+
+voice_fault() {
+    # Read the kernel's own EL0 fault report after unexpected exit. A custom
+    # SIGSEGV handler would suppress this report. Ignore raw stack/memory dumps.
+    [ -n "$1" ] || return 0
+    report=$(dmesg | awk -v since="$1" '
+        /unhandled exception:/ {
+            remaining = 0
+            if ($0 !~ / (linux-voice-ass|lva-[a-z0-9_-]+)\[[0-9]+\]: unhandled exception:/) next
+            time = $0
+            sub(/^\[ */, "", time)
+            if (time + 0 < since + 0) next
+            fault = $0
+            remaining = 45
+            next
+        }
+        remaining > 0 {
+            --remaining
+            if ($0 ~ /\] +(vma for |[0-9a-f]+-[0-9a-f]+ r-xp |CPU: |pstate: |(PC|SP|FAR|pc|lr|sp|x[0-9]+) *:)/)
+                fault = fault "\n" $0
+            if ($0 ~ /\] +x1 *:/) remaining = 0
+        }
+        END { if (fault) print fault }
+    ') || return 1
+    [ -n "$report" ] || return 0
+    prepare_archive || return 1
+    save_report voice-fault.log "$report"
+}
+
+case "$1" in
+    start) boot_records ;;
+    voice) voice_fault "$2" ;;
+    stop) ;;
+    *) exit 1 ;;
+esac
+status=$?
+if [ "$dirty" = 1 ]; then sync; fi
+exit "$status"

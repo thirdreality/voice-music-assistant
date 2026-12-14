@@ -20,12 +20,14 @@ class PcmRingBuffer;
 
 class WakeWordEngine {
    public:
+    enum class Source { kPostApm, kLinearAec };
+
     // The capture cursor is the end of the chunk fed into the detector.
     using DetectionCallback =
-        std::function<void(const std::string& model_id, float prob,
+        std::function<void(Source source, const std::string& model_id, float prob,
                            std::optional<std::size_t> capture_end)>;
 
-    explicit WakeWordEngine(PcmRingBuffer& ring);
+    explicit WakeWordEngine(PcmRingBuffer& ring, Source source = Source::kPostApm);
     ~WakeWordEngine();
 
     WakeWordEngine(const WakeWordEngine&)            = delete;
@@ -62,8 +64,11 @@ class WakeWordEngine {
 
    private:
     void ThreadLoop();
+    void NotifyDetection(const std::string& model_id, float prob,
+                         std::optional<std::size_t> capture_end);
 
     PcmRingBuffer&  ring_;
+    const Source source_;
     std::unique_ptr<MicroFeatures> features_;
     std::unique_ptr<OpenWakeWordFeatures> open_features_;
     std::vector<std::shared_ptr<MicroWakeWord>> models_;

@@ -128,7 +128,7 @@ void Loop() {
                               kv.second);
                 busy += item;
             }
-            LVA_LOGI(kTag,
+            LVA_LOGD(kTag,
                      "rss_anon=%ld kB (d%+ld) inuse=%ld kB (d%+ld) arena=%d kB "
                      "free=%d kB releasable=%d kB mmapped=%d kB blocks=%d busy_3s_ticks:%s",
                      rss, last_rss < 0 ? 0 : rss - last_rss, inuse_kb,

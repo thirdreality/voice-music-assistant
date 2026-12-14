@@ -26,6 +26,7 @@ std::atomic<int> opens{0}, handles{0}, reads{0};
 // Inject fragments between two Pulse mainloop iterations, or hold a successful
 // ALSA read after the driver picked up its frame and before it returns to LVA.
 std::atomic<bool> pulse_edge{}, freeze_next{}, frozen{}, release_read{};
+bool pulse_fragment_held = false;  // capture worker, checked again after join
 std::atomic<unsigned> payload_samples{}, delivered{}, ready_polls{};
 std::array<std::int16_t, 3200> fragment{};
 
@@ -128,8 +129,7 @@ void TestPulseBoundary(bool mute_first, unsigned old_samples) {
     assert(capture.Start());
     Wait([] { return ready_polls > 0; });
     payload_samples = old_samples;
-    // The previous fragment has reached the real capture loop. For a long
-    // fragment there are still unconsumed samples owned by the old connection.
+    // Freeze the next dispatch after a short or multi-frame fragment.
     Wait([] { return frozen.load(); });
     if (!mute_first) capture.SetMicMuted(true);
     capture.SetMicMuted(false);
@@ -143,6 +143,7 @@ void TestPulseBoundary(bool mute_first, unsigned old_samples) {
     payload_samples = 3200;
     Wait([&] { return ring.Size() >= 3200; });
     capture.Stop();
+    assert(!pulse_fragment_held);
     std::array<std::int16_t, 6400> pcm;
     for (auto* output : {&ring, &tap, &wake}) {
         const auto got = output->Read(pcm.data(), pcm.size());
@@ -193,26 +194,36 @@ void TestPulse() {
         return capture.SamplesCaptured() > frames;
     });
     capture.Stop();
+    assert(!pulse_fragment_held);
 }
 }  // namespace
 
 extern "C" int __real_pa_mainloop_iterate(pa_mainloop*, int, int*);
 extern "C" int __wrap_pa_mainloop_iterate(pa_mainloop* loop, int block, int* result) {
+    assert(!pulse_fragment_held);
     if (pulse_edge) PauseForEdge();
     return __real_pa_mainloop_iterate(loop, block, result);
 }
 extern "C" int __real_pa_stream_peek(pa_stream*, const void**, size_t*);
 extern "C" int __wrap_pa_stream_peek(pa_stream* stream, const void** data, size_t* size) {
-    if (!pulse_edge) return __real_pa_stream_peek(stream, data, size);
+    assert(!pulse_fragment_held);
+    if (!pulse_edge) {
+        const int rc = __real_pa_stream_peek(stream, data, size);
+        pulse_fragment_held = rc == 0 && *size != 0;
+        return rc;
+    }
     ++ready_polls;
     const auto samples = payload_samples.exchange(0);
     *size = samples * sizeof(std::int16_t);
     *data = samples ? fragment.data() : nullptr;
+    pulse_fragment_held = samples != 0;
     if (samples && ++delivered == 1) freeze_next = true;
     return 0;
 }
 extern "C" int __real_pa_stream_drop(pa_stream*);
 extern "C" int __wrap_pa_stream_drop(pa_stream* stream) {
+    assert(pulse_fragment_held);
+    pulse_fragment_held = false;
     return pulse_edge ? 0 : __real_pa_stream_drop(stream);
 }
 

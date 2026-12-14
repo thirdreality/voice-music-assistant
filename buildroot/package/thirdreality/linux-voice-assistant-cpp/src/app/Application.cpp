@@ -43,15 +43,15 @@
 namespace lva::app {
 namespace {
 constexpr const char* kTag = "main";
-}
 
-namespace {
 CliOptions ConfigureLogging(CliOptions options) {
     lva::log::SetLevel(options.debug ? lva::log::Level::kDebug : lva::log::Level::kInfo);
-    if (options.debug) lva::log::SetLogFile("/usr/share/thirdreality/log/lva.log", 5u << 20);
+    if (options.debug) {
+        lva::log::SetLogFile("/usr/share/thirdreality/log/lva.log", 5u << 20);
 #ifdef LVA_DIAG_LOG
-    lva::memprobe::Start();
+        lva::memprobe::Start();
 #endif
+    }
     LVA_LOGI(kTag,
              "linux-voice-assistant-cpp %s starting "
              "(name=%s host=%s port=%u prefs=%s)",

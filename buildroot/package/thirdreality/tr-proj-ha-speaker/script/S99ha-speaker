@@ -75,6 +75,13 @@ start_voice_assistant() (
     # once Wi-Fi is ready and hardware setup / the initial NTP attempt have completed.
     [ -f "$SPEAKER_READY" ] && [ -f "$NTP_DONE" ] && wifi_local_ready || return 0
     is_running "$VOICE_PIDFILE" && return 0
+    # An explicit stop removes the pidfile. A stale one means an unexpected
+    # exit. Do not delay the restart or let the collector inherit the lock.
+    local started
+    if [ -f "$VOICE_PIDFILE" ] && [ -x /etc/init.d/S04speaker-crash ] &&
+       [ -f "$VOICE_PIDFILE.since" ] && read -r started < "$VOICE_PIDFILE.since"; then
+        /etc/init.d/S04speaker-crash voice "$started" 7>&- &
+    fi
     rm -f "$VOICE_PIDFILE" "$DISABLE_VOICE"
 
     # Restart avahi so it picks up the new hostname and sendspin.service.
@@ -83,6 +90,7 @@ start_voice_assistant() (
 
     local spk_name
     spk_name=$(jq -r '.device.name // "thirdreality-speaker"' "$DEVICE_CONF")
+    read -r started _ < /proc/uptime && echo "$started" > "$VOICE_PIDFILE.since"
     /usr/bin/linux-voice-assistant-cpp \
         --name "$spk_name" \
         --port 6053 7>&- &
@@ -97,7 +105,7 @@ stop_voice_assistant() (
         sleep 1
         kill -9 "$(cat "$VOICE_PIDFILE")" 2>/dev/null
     fi
-    rm -f "$VOICE_PIDFILE"
+    rm -f "$VOICE_PIDFILE" "$VOICE_PIDFILE.since"
 ) 7>/tmp/ha_voice.lock
 
 # ---------------------------------------------------------------------------

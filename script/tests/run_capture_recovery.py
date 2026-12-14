@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import time
 
 root = Path(__file__).resolve().parents[2]
@@ -72,12 +73,18 @@ monitor_loop() {
                 break
             time.sleep(0.05)
         with subprocess.Popen(run + ["pulse"], env=env, stdout=subprocess.PIPE, text=True) as child:
-            for line in child.stdout:
-                if line.strip() == "pulse-ready":
-                    stop_server(server)
-                if line.strip() == "pulse-interrupted":
-                    server = start_server()
-            assert child.wait(timeout=10) == 0
+            # wait(timeout) alone cannot catch a deadlock before stdout closes.
+            watchdog = threading.Timer(45, child.kill)
+            watchdog.start()
+            try:
+                for line in child.stdout:
+                    if line.strip() == "pulse-ready":
+                        stop_server(server)
+                    if line.strip() == "pulse-interrupted":
+                        server = start_server()
+                assert child.wait(timeout=10) == 0, "PulseAudio capture failed or timed out"
+            finally:
+                watchdog.cancel()
     finally:
         stop_server(server)
     print("Capture recovery: 10 open failures, 10 read failures, 10 timeouts, local STT stall, Pulse reconnect and five mic privacy boundaries passed")

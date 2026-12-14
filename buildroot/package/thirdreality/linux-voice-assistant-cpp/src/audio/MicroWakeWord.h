@@ -82,12 +82,11 @@ class MicroWakeWord {
     int      input_zero_point_      = 0;
     float    output_scale_          = 0.0f;
     int      output_zero_point_     = 0;
-    std::size_t input_byte_size_    = 0;
-    std::size_t output_byte_size_   = 0;
+    bool     input_signed_          = false;
+    bool     output_signed_         = false;
 
     std::vector<float>   features_buffer_;
     std::vector<std::uint8_t> quant_input_;
-    std::vector<std::uint8_t> quant_output_;
 
     std::deque<float>    probabilities_;
 

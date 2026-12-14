@@ -1,5 +1,5 @@
-#include <sstream>
 #include <chrono>
+#include <sstream>
 #include <vector>
 
 #include "app/Application.h"
@@ -17,12 +17,14 @@
 namespace lva::app {
 namespace {
 constexpr const char* kTag = "main";
+constexpr std::int64_t kWakeDedupNs = 1'000'000'000LL;
 }
 
 void Application::LoadWakeModels() {
     wakeword_engine = std::make_unique<lva::audio::WakeWordEngine>(*wake_ring);
 
-    linear_wakeword_engine = std::make_unique<lva::audio::WakeWordEngine>(*linear_wake_ring);
+    linear_wakeword_engine = std::make_unique<lva::audio::WakeWordEngine>(
+        *linear_wake_ring, lva::audio::WakeWordEngine::Source::kLinearAec);
     auto* shadow = webrtc_processor ? linear_wakeword_engine.get() : nullptr;
     auto& prefs = state.preferences;
     const auto previous = prefs;
@@ -71,7 +73,7 @@ void Application::LoadWakeModels() {
         const bool queued =
             preferences_corrupt ? state.RequestPreferencesRecovery() : state.SavePreferences(true);
         if (queued) {
-            LVA_LOGI(kTag, "queued complete config for %s", state.preferences_path.c_str());
+            LVA_LOGD(kTag, "queued complete config for %s", state.preferences_path.c_str());
         } else {
             LVA_LOGW(kTag, "failed to persist first-boot config to %s",
                      state.preferences_path.c_str());
@@ -80,128 +82,58 @@ void Application::LoadWakeModels() {
 }
 
 void Application::StartWakeDetection() {
-    wakeword_engine->SetDetectionCallback([this](const std::string& model_id, float prob,
-                                                 std::optional<std::size_t> capture_end) {
+    using Source = lva::audio::WakeWordEngine::Source;
+    const auto on_detected = [this](Source source, const std::string& model_id, float prob,
+                                    std::optional<std::size_t> capture_end) {
+        const bool linear = source == Source::kLinearAec;
+        const char* source_tag = linear ? "linear_aec" : "post_apm";
+        const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now().time_since_epoch()).count();
+
+        // Only the linear tap needs time to converge, including for stop words.
+        if (linear && webrtc_processor) {
+            const auto guard_until_ns = webrtc_processor->LinearGuardUntilNs();
+            if (now_ns < guard_until_ns) {
+                LVA_LOGD("wake", "linear guard suppressed id=%s prob=%.3f remaining_ms=%lld",
+                         model_id.c_str(), prob, (guard_until_ns - now_ns) / 1'000'000LL);
+                return;
+            }
+        }
         if (model_id == "stop") {
-            LVA_LOGD("wake", "stop word detected prob=%.3f", prob);
+            LVA_LOGD("wake", "stop word detected source=%s prob=%.3f", source_tag, prob);
             satellite->OnStopDetected();
             return;
         }
 
-        const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                std::chrono::steady_clock::now().time_since_epoch())
-                                .count();
-
-        constexpr std::int64_t kWakeDedupNs = 1'000'000'000LL;
-
+        // Both detectors can report the same utterance on different threads.
         auto previous = last_wake_dispatch_ns.load(std::memory_order_relaxed);
-
-        while (true) {
+        do {
             if (previous != 0 && now_ns - previous < kWakeDedupNs) {
-                LVA_LOGD("wake",
-                         "duplicate wake suppressed source=post_apm "
-                         "id=%s prob=%.3f",
-                         model_id.c_str(), prob);
+                LVA_LOGD("wake", "duplicate wake suppressed source=%s id=%s prob=%.3f",
+                         source_tag, model_id.c_str(), prob);
                 return;
             }
+        } while (!last_wake_dispatch_ns.compare_exchange_weak(
+            previous, now_ns, std::memory_order_relaxed));
 
-            if (last_wake_dispatch_ns.compare_exchange_weak(
-                    previous, now_ns, std::memory_order_relaxed, std::memory_order_relaxed)) {
-                break;
-            }
-        }
-
-        LVA_LOGD("wake",
-                 "wake candidate source=post_apm "
-                 "id=%s prob=%.3f",
-                 model_id.c_str(), prob);
-
+        LVA_LOGD("wake", "wake candidate source=%s id=%s prob=%.3f",
+                 source_tag, model_id.c_str(), prob);
         satellite->OnWakeDetected(model_id, prob, capture_end);
-    });
+    };
 
-    linear_wakeword_engine->SetDetectionCallback([this](const std::string& model_id, float prob,
-                                                 std::optional<std::size_t> capture_end) {
-        const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                std::chrono::steady_clock::now().time_since_epoch())
-                                .count();
-
-        if (model_id == "stop") {
-            const auto guard_until_ns =
-                webrtc_processor != nullptr ? webrtc_processor->LinearGuardUntilNs() : 0;
-
-            if (guard_until_ns != 0 && now_ns < guard_until_ns) {
-                const auto remaining_ms = (guard_until_ns - now_ns) / 1'000'000LL;
-
-                LVA_LOGD("wake",
-                         "linear stop guard suppressed "
-                         "prob=%.3f remaining_ms=%lld",
-                         prob, static_cast<long long>(remaining_ms));
-                return;
-            }
-
-            LVA_LOGD("wake", "stop word detected source=linear_aec prob=%.3f", prob);
-            satellite->OnStopDetected();
-            return;
-        }
-
-        const auto guard_until_ns =
-            webrtc_processor != nullptr ? webrtc_processor->LinearGuardUntilNs() : 0;
-
-        if (guard_until_ns != 0 && now_ns < guard_until_ns) {
-            const auto remaining_ms = (guard_until_ns - now_ns) / 1'000'000LL;
-
-            LVA_LOGD("wake",
-                     "linear resume guard suppressed "
-                     "id=%s prob=%.3f remaining_ms=%lld",
-                     model_id.c_str(), prob, static_cast<long long>(remaining_ms));
-
-            return;
-        }
-
-        constexpr std::int64_t kWakeDedupNs = 1'000'000'000LL;
-
-        auto previous = last_wake_dispatch_ns.load(std::memory_order_relaxed);
-
-        while (true) {
-            if (previous != 0 && now_ns - previous < kWakeDedupNs) {
-                LVA_LOGD("wake",
-                         "duplicate wake suppressed source=linear_aec "
-                         "id=%s prob=%.3f",
-                         model_id.c_str(), prob);
-                return;
-            }
-
-            if (last_wake_dispatch_ns.compare_exchange_weak(
-                    previous, now_ns, std::memory_order_relaxed, std::memory_order_relaxed)) {
-                break;
-            }
-        }
-
-        LVA_LOGD("wake",
-                 "wake candidate source=linear_aec "
-                 "id=%s prob=%.3f",
-                 model_id.c_str(), prob);
-
-        satellite->OnWakeDetected(model_id, prob, capture_end);
-    });
-
+    wakeword_engine->SetDetectionCallback(on_detected);
+    linear_wakeword_engine->SetDetectionCallback(on_detected);
     SetSignalWakeEngine(wakeword_engine.get());
 
     if (!wakeword_engine->Start()) {
-        LVA_LOGW(kTag,
-                 "wake-word engine failed to start; voice "
-                 "pipeline disabled");
+        LVA_LOGW(kTag, "wake-word engine failed to start; voice pipeline disabled");
     }
 
     if (!linear_wakeword_engine->SnapshotModels().empty()) {
         if (!linear_wakeword_engine->Start()) {
             LVA_LOGW(kTag, "linear-AEC shadow wake engine failed to start");
         } else {
-            LVA_LOGI(kTag,
-                     "dual-path wake active "
-                     "(primary=post_apm secondary=linear_aec)");
-
-            LVA_LOGI(kTag, "wake guards active: linear_resume=1500 ms stop_after_wake=1000 ms");
+            LVA_LOGD(kTag, "dual-path wake active (primary=post_apm secondary=linear_aec)");
         }
     }
 }

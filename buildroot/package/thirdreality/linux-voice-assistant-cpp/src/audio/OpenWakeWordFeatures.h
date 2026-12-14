@@ -39,6 +39,7 @@ class OpenWakeWordFeatures {
 
    private:
     bool ok_ = false;
+    bool mel_logged_ = false;
     TfliteRuntime mel_runtime_;
     TfliteRuntime emb_runtime_;
 

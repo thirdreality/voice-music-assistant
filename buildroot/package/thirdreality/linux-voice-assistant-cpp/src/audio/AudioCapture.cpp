@@ -6,6 +6,7 @@
 #include <vector>
 
 #include <alsa/asoundlib.h>
+#include <pthread.h>
 #include <pulse/error.h>
 #include <pulse/sample.h>
 #include <pulse/pulseaudio.h>
@@ -243,7 +244,7 @@ bool AudioCapture::OpenAlsa() {
     }
 
     alsa_handle_ = pcm;
-    LVA_LOGI(kTag,
+    LVA_LOGD(kTag,
              "started alsa (device=%s rate=%u ch=%u period=%lu "
              "buffer=%lu mic_ch=%u ref=(%d,%d))",
              opts_.alsa_device.c_str(), rate, opts_.alsa_channels,
@@ -255,6 +256,7 @@ bool AudioCapture::OpenAlsa() {
 }
 
 void AudioCapture::CaptureLoop(std::uint64_t epoch) {
+    ::pthread_setname_np(::pthread_self(), "lva-capture");
     auto retry = std::chrono::milliseconds(250);
     while (!stop_requested_.load(std::memory_order_relaxed)) {
         read_frames_ = false;
@@ -303,7 +305,7 @@ void AudioCapture::Stop() {
     }
     test_capture_.reset();
     running_.store(false, std::memory_order_relaxed);
-    LVA_LOGI(kTag, "stopped (captured %llu samples)",
+    LVA_LOGD(kTag, "stopped (captured %llu samples)",
              static_cast<unsigned long long>(
                  samples_captured_.load(std::memory_order_relaxed)));
 }
@@ -367,7 +369,10 @@ void AudioCapture::ThreadLoopPulse(std::uint64_t epoch) {
     processor_->ResetCaptureGain();
     while (!stop_requested_.load(std::memory_order_relaxed) &&
            mic_epoch_.load(std::memory_order_acquire) == epoch && Clock::now() < deadline) {
-        if (pa_mainloop_iterate(loop.get(), 0, nullptr) < 0) break;
+        // A peek pins PulseAudio's shared memory. Dispatching a disconnect
+        // while it is pinned can make this worker wait for its own drop().
+        // Drain multi-frame fragments before dispatching any more events.
+        if (available == 0 && pa_mainloop_iterate(loop.get(), 0, nullptr) < 0) break;
         const auto state = pa_context_get_state(context.get());
         if (!PA_CONTEXT_IS_GOOD(state)) break;
         if (state == PA_CONTEXT_READY && !stream) {
@@ -416,6 +421,8 @@ void AudioCapture::ThreadLoopPulse(std::uint64_t epoch) {
         }
     }
 
+    // Stop and mic-epoch changes can interrupt a partially consumed fragment.
+    if (available != 0) pa_stream_drop(stream.get());
     if (!stop_requested_.load(std::memory_order_relaxed) &&
         mic_epoch_.load(std::memory_order_acquire) == epoch) {
         LVA_LOGW(kTag, "pulse input interrupted: %s",

@@ -49,18 +49,14 @@ struct LibraryState {
     std::string error;
 };
 
-LibraryState& GetLibraryState() {
-    static LibraryState state;
-    return state;
-}
-
 #define LVA_DLSYM(state, FIELD, NAME)                                          \
     do {                                                                       \
         void* sym = dlsym((state).handle, NAME);                               \
         if (sym == nullptr) {                                                  \
+            const char* error = dlerror();                                     \
             (state).error =                                                    \
                 std::string("dlsym failed for ") + NAME + ": " +               \
-                (dlerror() ? dlerror() : "unknown");                           \
+                (error ? error : "unknown");                                   \
             return false;                                                      \
         }                                                                      \
         (state).syms.FIELD =                                                   \
@@ -68,15 +64,13 @@ LibraryState& GetLibraryState() {
     } while (0)
 
 bool LoadLibrary(LibraryState& state) {
-    if (state.resolved) return true;
-
     std::string first_err;
     for (const auto& path : TfliteRuntime::DefaultLibrarySearchPaths()) {
         dlerror();
         void* h = dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL);
         if (h != nullptr) {
             state.handle = h;
-            LVA_LOGI(kTag, "loaded %s", path.c_str());
+            LVA_LOGD(kTag, "loaded %s", path.c_str());
             break;
         }
         const char* err_raw = dlerror();
@@ -116,11 +110,21 @@ bool LoadLibrary(LibraryState& state) {
     LVA_DLSYM(state, TensorCopyFromBuffer,        "TfLiteTensorCopyFromBuffer");
     LVA_DLSYM(state, TensorCopyToBuffer,          "TfLiteTensorCopyToBuffer");
 
-    state.resolved = true;
     return true;
 }
 
 #undef LVA_DLSYM
+
+// Publish the complete symbol table once, including on concurrent first use.
+// The library stays loaded for the lifetime of all interpreters.
+const LibraryState& GetLibraryState() {
+    static const LibraryState state = [] {
+        LibraryState library;
+        library.resolved = LoadLibrary(library);
+        return library;
+    }();
+    return state;
+}
 
 }  // namespace
 
@@ -138,13 +142,12 @@ TfliteRuntime::TfliteRuntime() {
 }
 
 TfliteRuntime::~TfliteRuntime() {
-    interpreter_ = nullptr;
-    model_ = nullptr;
+    Unload();
 }
 
 bool TfliteRuntime::EnsureLibraryLoaded() {
     auto& state = GetLibraryState();
-    if (!LoadLibrary(state)) {
+    if (!state.resolved) {
         last_error_ = state.error;
         LVA_LOGE(kTag, "library load failed: %s", last_error_.c_str());
         return false;
@@ -188,10 +191,8 @@ bool TfliteRuntime::LoadModel(const std::string& model_path) {
         return false;
     }
 
-    LVA_LOGI(kTag, "loaded model: %s (inputs=%d outputs=%d)",
-             model_path.c_str(),
-             s.syms.InterpreterGetInputTensorCount(interpreter_),
-             s.syms.InterpreterGetOutputTensorCount(interpreter_));
+    LVA_LOGD(kTag, "loaded model: %s (inputs=%d outputs=%d)",
+             model_path.c_str(), InputCount(), OutputCount());
     last_error_.clear();
     return true;
 }

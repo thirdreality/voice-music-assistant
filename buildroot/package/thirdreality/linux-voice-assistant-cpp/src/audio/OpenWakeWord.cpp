@@ -67,7 +67,7 @@ std::unique_ptr<OpenWakeWord> OpenWakeWord::FromConfig(
                             std::memory_order_relaxed);
     out->ok_ = true;
 
-    LVA_LOGI(kTag, "loaded '%s' from %s (input_windows=%d cutoff=%.3f)",
+    LVA_LOGD(kTag, "loaded '%s' from %s (input_windows=%d cutoff=%.3f)",
              out->cfg_.id.c_str(), out->cfg_.model_path.c_str(),
              out->input_windows_, out->cfg_.probability_cutoff);
     return out;

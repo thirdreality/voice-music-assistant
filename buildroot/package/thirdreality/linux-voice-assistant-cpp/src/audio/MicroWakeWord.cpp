@@ -2,10 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <fstream>
 #include <numeric>
-#include <sstream>
 
 #include <nlohmann/json.hpp>
 
@@ -17,6 +15,8 @@ namespace {
 
 constexpr const char* kTag = "wakeword";
 constexpr int kMaxSlidingWindow = 256;
+constexpr float kScoreLogFloor = 0.02f;
+constexpr unsigned kScoreHeartbeat = 1000;
 
 }  // namespace
 
@@ -77,46 +77,48 @@ std::unique_ptr<MicroWakeWord> MicroWakeWord::FromConfig(
         return nullptr;
     }
 
-    const auto in_info  = out->runtime_.InputInfo(0);
-    const auto out_info = out->runtime_.OutputInfo(0);
-
-    if (in_info.shape.size() != 3 || in_info.shape[2] != static_cast<int>(MicroFeatures::kFeatureSize)) {
+    if (out->runtime_.InputCount() != 1 || out->runtime_.OutputCount() != 1) {
+        LVA_LOGE(kTag, "%s: expected one input and one output", cfg.id.c_str());
+        return nullptr;
+    }
+    const auto shape = out->runtime_.InputInfo(0).shape;
+    if (shape.size() != 3 || shape[0] != 1 || shape[1] <= 0 ||
+        shape[2] != static_cast<int>(MicroFeatures::kFeatureSize)) {
         LVA_LOGE(kTag, "%s: unexpected input shape (need [1, stride, %u])",
                  cfg.id.c_str(),
                  static_cast<unsigned>(MicroFeatures::kFeatureSize));
         return nullptr;
     }
-    out->stride_            = in_info.shape[1];
-    out->input_scale_       = in_info.quant.scale;
-    out->input_zero_point_  = in_info.quant.zero_point;
-    out->output_scale_      = out_info.quant.scale;
-    out->output_zero_point_ = out_info.quant.zero_point;
-    out->input_byte_size_   = in_info.byte_size;
-    out->output_byte_size_  = out_info.byte_size;
-
-    if (out->input_scale_ == 0.0f) {
-        LVA_LOGE(kTag, "%s: input tensor not quantized (scale=0); "
-                       "C++ runner only supports quantized models",
-                 cfg.id.c_str());
-        return nullptr;
-    }
-    if (out->output_scale_ == 0.0f) {
-        LVA_LOGE(kTag, "%s: output tensor not quantized", cfg.id.c_str());
-        return nullptr;
-    }
-
-    if (!out->runtime_.ResizeInput(
-            0, in_info.shape)) {
+    if (!out->runtime_.ResizeInput(0, shape)) {
         LVA_LOGE(kTag, "%s: failed to resize input: %s",
                  cfg.id.c_str(), out->runtime_.LastError().c_str());
         return nullptr;
     }
 
-    out->features_buffer_.reserve(out->stride_ * MicroFeatures::kFeatureSize);
-    out->quant_input_.resize(out->input_byte_size_);
-    out->quant_output_.resize(out->output_byte_size_);
+    // Validate the allocated buffers once. No shape allocations in the audio loop.
+    const auto in_info = out->runtime_.InputInfo(0);
+    const auto out_info = out->runtime_.OutputInfo(0);
+    const auto quantized = [](const TfliteTensorInfo& t) {
+        return (t.type == TfliteType::kInt8 || t.type == TfliteType::kUInt8) &&
+               std::isfinite(t.quant.scale) && t.quant.scale > 0;
+    };
+    if (!quantized(in_info) || !quantized(out_info) || in_info.shape != shape ||
+        in_info.byte_size != static_cast<std::size_t>(shape[1]) * MicroFeatures::kFeatureSize ||
+        out_info.byte_size != 1) {
+        LVA_LOGE(kTag, "%s: expected 8-bit quantized features and a single score", cfg.id.c_str());
+        return nullptr;
+    }
+    out->stride_            = shape[1];
+    out->input_scale_       = in_info.quant.scale;
+    out->input_zero_point_  = in_info.quant.zero_point;
+    out->output_scale_      = out_info.quant.scale;
+    out->output_zero_point_ = out_info.quant.zero_point;
+    out->input_signed_      = in_info.type == TfliteType::kInt8;
+    out->output_signed_     = out_info.type == TfliteType::kInt8;
+    out->features_buffer_.reserve(in_info.byte_size);
+    out->quant_input_.resize(in_info.byte_size);
 
-    LVA_LOGI(kTag,
+    LVA_LOGD(kTag,
              "loaded '%s' from %s (stride=%d cutoff=%.3f window=%d "
              "in_scale=%.6f in_zp=%d out_scale=%.6f out_zp=%d)",
              cfg.id.c_str(), cfg.model_path.c_str(),
@@ -137,28 +139,15 @@ void MicroWakeWord::Reset() {
 }
 
 float MicroWakeWord::InvokeOnce(const float* stride_features) {
-    const std::size_t total =
-        static_cast<std::size_t>(stride_) * MicroFeatures::kFeatureSize;
-    if (quant_input_.size() != input_byte_size_) {
-        quant_input_.resize(input_byte_size_);
-    }
-    const bool input_is_int8 =
-        runtime_.InputInfo(0).type == TfliteType::kInt8;
-    for (std::size_t i = 0; i < total; ++i) {
+    const float low = input_signed_ ? -128.f : 0.f;
+    for (std::size_t i = 0; i < quant_input_.size(); ++i) {
         const float q = std::round(stride_features[i] / input_scale_
                                    + static_cast<float>(input_zero_point_));
-        const int qi = static_cast<int>(q);
-        int clamped;
-        if (input_is_int8) {
-            clamped = std::clamp(qi, -128, 127);
-            quant_input_[i] = static_cast<std::uint8_t>(clamped & 0xff);
-        } else {
-            clamped = std::clamp(qi, 0, 255);
-            quant_input_[i] = static_cast<std::uint8_t>(clamped);
-        }
+        const int clamped = static_cast<int>(std::clamp(q, low, low + 255.f));
+        quant_input_[i] = static_cast<std::uint8_t>(clamped);
     }
 
-    if (!runtime_.CopyInput(0, quant_input_.data(), input_byte_size_)) {
+    if (!runtime_.CopyInput(0, quant_input_.data(), quant_input_.size())) {
         LVA_LOGW(kTag, "[%s] CopyInput failed: %s",
                  cfg_.id.c_str(), runtime_.LastError().c_str());
         return last_prob_;
@@ -168,20 +157,14 @@ float MicroWakeWord::InvokeOnce(const float* stride_features) {
                  cfg_.id.c_str(), runtime_.LastError().c_str());
         return last_prob_;
     }
-    if (!runtime_.CopyOutput(0, quant_output_.data(), output_byte_size_)) {
+    std::uint8_t score = 0;
+    if (!runtime_.CopyOutput(0, &score, sizeof(score))) {
         LVA_LOGW(kTag, "[%s] CopyOutput failed: %s",
                  cfg_.id.c_str(), runtime_.LastError().c_str());
         return last_prob_;
     }
 
-    const bool output_is_int8 =
-        runtime_.OutputInfo(0).type == TfliteType::kInt8;
-    int q;
-    if (output_is_int8) {
-        q = static_cast<int>(static_cast<int8_t>(quant_output_[0]));
-    } else {
-        q = static_cast<int>(quant_output_[0]);
-    }
+    const int q = output_signed_ ? static_cast<std::int8_t>(score) : score;
     const float prob = (static_cast<float>(q)
                         - static_cast<float>(output_zero_point_))
                        * output_scale_;
@@ -195,14 +178,13 @@ bool MicroWakeWord::Process(const float* frames,
     bool detected = false;
     if (!ok_) return false;
 
+    const std::size_t target = static_cast<std::size_t>(stride_) * MicroFeatures::kFeatureSize;
     for (std::size_t f = 0; f < frame_count; ++f) {
         features_buffer_.insert(
             features_buffer_.end(),
             frames + f * MicroFeatures::kFeatureSize,
             frames + (f + 1) * MicroFeatures::kFeatureSize);
 
-        const std::size_t target =
-            static_cast<std::size_t>(stride_) * MicroFeatures::kFeatureSize;
         if (features_buffer_.size() < target) continue;
 
         const float prob = InvokeOnce(features_buffer_.data());
@@ -223,40 +205,19 @@ bool MicroWakeWord::Process(const float* frames,
                           / static_cast<float>(probabilities_.size());
         const float cutoff = cutoff_live_.load(std::memory_order_relaxed);
 
-        // Skip quiet frames; a sparse heartbeat still shows liveness.
-        {
-            const bool far_end =
-                far_end_telemetry_.load(std::memory_order_relaxed);
-            ++score_log_counter_;
+        const bool hit = mean > cutoff;
+        detected |= hit;
 
-            constexpr float kQuietFloor = 0.02f;
-            constexpr unsigned int kHeartbeat = 1000u;
+        if (lva::log::GetLevel() != lva::log::Level::kDebug) continue;
+        // Keep a sparse heartbeat even when the room is quiet.
+        const bool quiet = !hit && prob < kScoreLogFloor && mean < kScoreLogFloor;
+        const bool heartbeat = ++score_log_counter_ % kScoreHeartbeat == 0;
+        if (quiet && !heartbeat) continue;
 
-            const bool active =
-                (prob >= kQuietFloor) || (mean >= kQuietFloor);
-            const bool heartbeat =
-                (score_log_counter_ % kHeartbeat) == 0u;
-
-            if (active || heartbeat) {
-                LVA_LOGD(kTag,
-                         "[%s/%s] far_end=%d score raw=%.3f mean=%.3f cutoff=%.3f%s",
-                         source_tag_.empty() ? "?" : source_tag_.c_str(),
-                         cfg_.id.c_str(), far_end ? 1 : 0, prob, mean, cutoff,
-                         (!active && heartbeat) ? " (heartbeat)" : "");
-            }
-        }
-
-        if (mean > cutoff) {
-            // Fires on every frame of the utterance; the wake itself is
-            // logged by Satellite.
-            LVA_LOGD(kTag,
-                     "[%s/%s] far_end=%d DETECTED mean=%.3f cutoff=%.3f raw=%.3f",
-                     source_tag_.empty() ? "?" : source_tag_.c_str(),
-                     cfg_.id.c_str(),
-                     far_end_telemetry_.load(std::memory_order_relaxed) ? 1 : 0,
-                     mean, cutoff, prob);
-            detected = true;
-        }
+        LVA_LOGD(kTag, "[%s/%s] far_end=%d score raw=%.3f mean=%.3f cutoff=%.3f%s%s",
+                 source_tag_.empty() ? "?" : source_tag_.c_str(), cfg_.id.c_str(),
+                 far_end_telemetry_.load(std::memory_order_relaxed) ? 1 : 0,
+                 prob, mean, cutoff, hit ? " DETECTED" : "", quiet ? " (heartbeat)" : "");
     }
 
     if (out_last_prob) *out_last_prob = last_prob_;
