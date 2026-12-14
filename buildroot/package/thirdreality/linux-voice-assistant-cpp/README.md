@@ -102,7 +102,7 @@ A detection carries the capture position of the last PCM frame consumed by
 the wake detector. A verified wake uses that position for its pre-roll
 boundary so frames captured during inference remain part of the command.
 For ordinary Assist, streaming starts before the wake chime and includes up to
-`--wake-pre-roll-ms` of audio before the detection. The default is 200 ms and
+`--wake-pre-roll-ms` of audio before the detection. The default is 400 ms and
 the range is 0 to 2000. Audio captured after detection is kept even with a zero
 lead-in. HA treats this lead-in as part of the command. Hardware-loopback AEC
 on the default ALSA backend processes speaker output while the chime plays.
@@ -142,7 +142,7 @@ All options:
 --audio-device <dev>       PulseAudio device (default: system default)
 --wakeword-type <type>     "micro" or "open" (default: micro)
 --wakeword-models <ids>    Comma-separated model IDs (default: okay_nabu)
---wake-pre-roll-ms <ms>    HA audio before detection, 0-2000 (default: 200)
+--wake-pre-roll-ms <ms>    HA audio before detection, 0-2000 (default: 400)
 --capture-backend <b>      Capture backend: alsa|pulse (default: alsa)
 --capture-alsa-device <d>  ALSA capture device (default: hw:0,4)
 --capture-mic-channel <n>  0-based mic channel in ALSA stream (default: 0)

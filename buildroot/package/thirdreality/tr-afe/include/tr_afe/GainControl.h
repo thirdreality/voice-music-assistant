@@ -27,6 +27,7 @@ private:
         float speech_rms;
         float idle_noise_rms;
         float active_noise_rms;
+        float voice_gain_floor;
     };
 
     float Update(float rms, float peak, bool playback_active) noexcept;

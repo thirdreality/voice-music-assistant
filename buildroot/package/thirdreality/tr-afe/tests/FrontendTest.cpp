@@ -172,6 +172,32 @@ PcmFrame Tone(int amplitude) {
     return frame;
 }
 
+void TestWakeGainAcrossCommand() {
+    GainControl wake(GainControl::Target::kWake);
+    const auto process = [&](int amplitude, int frames, bool playback = false) {
+        PcmFrame frame;
+        for (int i = 0; i < frames; ++i) {
+            frame = Tone(amplitude);
+            wake.Process(frame.data(), frame.size(), playback);
+        }
+        return Energy(frame) / Energy(Tone(amplitude));
+    };
+
+    // Half amplitude retains one quarter of the input energy.
+    process(4000, 16);
+    Check(process(16000, 4) >= 0.249, "wake gain compressed the start of the command");
+    Check(process(4000, 8) >= 0.249, "wake gain suppressed the following syllable");
+    PcmFrame peak{};
+    peak[0] = -32768;
+    wake.Process(peak.data(), peak.size(), false);
+    Check(peak[0] >= -31130 && peak[0] <= -16384, "wake transient outside gain limits");
+    Check(process(16000, 5, true) < 0.1, "wake gain floor leaked into playback");
+
+    wake.Reset();
+    Check(process(24, 10) > 1., "weak wake speech lost its boost");
+    Check(process(100, 150) < 0.1, "wake gain floor amplified sustained noise");
+}
+
 void TestAutomaticGain() {
     GainControl gain(GainControl::Target::kSpeech);
     const auto process = [&](int amplitude, int frames, bool playback = false) {
@@ -212,6 +238,7 @@ int main() {
         TestAecDryAlignment();
         TestEchoRejection();
         TestAutomaticGain();
+        TestWakeGainAcrossCommand();
         return EXIT_SUCCESS;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

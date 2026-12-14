@@ -1,3 +1,4 @@
+#include "app/CliOptions.h"
 #include "audio/IAudioPlayer.h"
 #include "audio/ISpeechToText.h"
 #include "audio/PcmRingBuffer.h"
@@ -30,8 +31,10 @@ public:
     void SetStateChangedCallback(StateChangedCallback) override {}
 };
 
-static void CheckHaPrefix(bool verify, bool play_music) {
+static void CheckHaPrefix(bool verify, bool play_music, int override_ms = -1) {
     state::ServerState state;
+    Require(state.wake_pre_roll_ms == app::CliOptions{}.wake_pre_roll_ms, "inconsistent pre-roll defaults");
+    if (override_ms >= 0) state.wake_pre_roll_ms = override_ms;
     audio::PcmRingBuffer mic(64000, audio::PcmRingBuffer::Channels::kStereo), wake(16000);
     audio::WakeWordEngine engine(wake);
     Player announce, music;
@@ -45,7 +48,6 @@ static void CheckHaPrefix(bool verify, bool play_music) {
     mic.Write(pcm.data(), pcm.size());
     state.has_voice_client = [] { return true; };
     state.wants_wake_word_audio = [=] { return verify; };
-    state.wake_pre_roll_ms = 200;
     std::string speech, raw;
     unsigned prefix = 0;
     state.broadcast = [&](auto id, const auto& msg) {
@@ -64,7 +66,13 @@ static void CheckHaPrefix(bool verify, bool play_music) {
     sat.OnLoopTick();
     Require(!speech.empty(), "missing first packet while chime is pending");
     for (int i=0; i<20; ++i) sat.OnLoopTick();
-    const std::size_t history = verify && !play_music ? 24000 : 3200;
+    // A fast command can start 300 ms before the model reports a wake.
+    if (override_ms < 0) {
+        constexpr std::size_t command_start = marker - 300 * 16;
+        Require(speech.size() >= (pcm.size() / 2 - command_start) * sizeof(std::int16_t),
+                "default pre-roll clipped a command before wake detection");
+    }
+    const std::size_t history = verify && !play_music ? 24000 : (override_ms < 0 ? 400 : override_ms) * 16;
     Require(prefix == (verify && !play_music ? history * 2 : 0), "prefix length");
     std::string expected_speech, expected_raw;
     for (std::size_t f=marker-history; f<pcm.size()/2; ++f) {
@@ -115,6 +123,9 @@ int main() {
     CheckHaPrefix(false, false);
     CheckHaPrefix(true, false);
     CheckHaPrefix(true, true);
+    CheckHaPrefix(false, false, 0);
+    CheckHaPrefix(false, false, 200);
+    CheckHaPrefix(true, false, 0);
     CheckLocalPrefix(false);
     CheckLocalPrefix(true);
     std::cout << "PASS exact first PCM, paired channels, verification/bypass and late chime failure\n";

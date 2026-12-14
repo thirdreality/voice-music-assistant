@@ -13,6 +13,7 @@
 
 #include <google/protobuf/message_lite.h>
 
+#include "app/Defaults.h"
 #include "entities/Entity.h"
 #include "state/Preferences.h"
 #include "state/PreferencesWriter.h"
@@ -40,7 +41,7 @@ class ServerState {
     std::atomic<double> volume{1.0};
 
     std::int64_t continue_conversation_delay_ns = 500'000'000LL;
-    int wake_pre_roll_ms = 200;
+    int wake_pre_roll_ms = app::kDefaultWakePreRollMs;
     // Explicitly selected backend policy, including while a local model is loading.
     std::string default_voice_backend = "ha";
     const std::string& RequestedVoiceBackend() const noexcept {

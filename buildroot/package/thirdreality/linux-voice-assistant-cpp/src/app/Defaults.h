@@ -9,6 +9,8 @@ inline constexpr const char* kVersion = "0.0.1";
 inline constexpr double kDefaultMicroWakeSensitivity = 0.85;
 inline constexpr double kDefaultOpenWakeSensitivity = 0.5;
 inline constexpr double kDefaultStopSensitivity = 0.5;
+// The wake model can fire several hundred milliseconds into a fast command.
+inline constexpr int kDefaultWakePreRollMs = 400;
 
 // The on-device STT model is downloaded to /data instead of shipping in the
 // rootfs. It is an asset of the v1.2.4 GitHub release; later firmware keeps

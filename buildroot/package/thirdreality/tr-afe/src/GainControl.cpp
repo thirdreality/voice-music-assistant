@@ -22,8 +22,8 @@ float RmsFromDbfs(float dbfs) {
 
 GainControl::GainControl(Target target) noexcept
     : profile_(target == Target::kWake
-                   ? Profile{2.6f, 4.f, RmsFromDbfs(-50), RmsFromDbfs(-72), RmsFromDbfs(-66)}
-                   : Profile{48.f, 64.f, RmsFromDbfs(-32), RmsFromDbfs(-60), RmsFromDbfs(-52)}) {
+                   ? Profile{2.6f, 4.f, RmsFromDbfs(-50), RmsFromDbfs(-72), RmsFromDbfs(-66), 0.5f}
+                   : Profile{48.f, 64.f, RmsFromDbfs(-32), RmsFromDbfs(-60), RmsFromDbfs(-52), 0.f}) {
     Reset();
 }
 
@@ -68,8 +68,12 @@ float GainControl::Update(float rms, float peak, bool playback_active) noexcept 
 
     const bool speech = hold_frames_ > 0;
     const float noise_ceiling = speech ? profile_.active_noise_rms : profile_.idle_noise_rms;
-    const float desired = speech ? profile_.speech_rms / std::max(speech_rms_, kMinVoiceRms)
-                                 : profile_.starting_gain;
+    // Limit attenuation to 6 dB when the command follows the wake word. The noise
+    // ceiling and peak limiter still take precedence, even during speech.
+    const float floor = speech && !playback_active ? profile_.voice_gain_floor : 0.f;
+    const float desired = speech
+        ? std::max(floor, profile_.speech_rms / std::max(speech_rms_, kMinVoiceRms))
+        : profile_.starting_gain;
     float target = std::clamp(std::min(desired, noise_ceiling / noise_rms_),
                               0.25f, profile_.max_gain);
     // During playback, allow recovery to the idle limit without speech boost.
@@ -79,8 +83,8 @@ float GainControl::Update(float rms, float peak, bool playback_active) noexcept 
 
     // Bound peaks and abrupt level jumps while the speech estimate catches up.
     // Allow 18 dB of RMS headroom above the speech target.
-    const float limit = std::min(kPeak / std::max(peak, kMinVoiceRms),
-                                 8.f * profile_.speech_rms / std::max(rms, kMinVoiceRms));
+    const float rms_limit = 8.f * profile_.speech_rms / std::max(rms, kMinVoiceRms);
+    const float limit = std::min(kPeak / std::max(peak, kMinVoiceRms), std::max(floor, rms_limit));
     const float start = std::min(applied_gain_, limit);
     applied_gain_ = std::min({gain_, limit, start + 0.1f * gain_});
     return start;
