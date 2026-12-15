@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -44,6 +45,8 @@ class SendspinHub {
     bool Start();
     void Stop();  // blocking; sends client/goodbye
     bool IsStarted() const;
+    std::uint64_t Disconnects() const;
+    std::uint64_t OutputStalls() const;
 
     // Call from the main loop every ~33 ms.
     void Loop();

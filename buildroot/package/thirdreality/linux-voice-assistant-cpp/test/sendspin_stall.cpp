@@ -2,6 +2,7 @@
 #define SendspinHub StallTestHub
 #include "../src/sendspin/SendspinHub.cpp"
 #undef SendspinHub
+#include <filesystem>
 #include <stdexcept>
 
 static void CheckPauseState() {
@@ -26,8 +27,18 @@ static void CheckPauseState() {
 
 int main(int argc, char** argv) {
     CheckPauseState();
+    lva::sendspin::GroupSession group;
+    for (int n = 1; n <= 10000; ++n) {
+        group.Observe(true);
+        group.playing = group.reactivate_pending = true;
+        group.Observe(false);
+        group.Observe(false);
+        if (group.playing || group.reactivate_pending || group.disconnects != static_cast<unsigned>(n))
+            throw std::runtime_error("stale group state or double-counted loss");
+    }
+    std::puts("PASS 10000 simulated group disconnects and reconnects");
     // An unavailable local socket gives deterministic zero writable frames.
-    const bool live = argc == 2;
+    const bool live = argc >= 2;
     setenv("PULSE_SERVER", live ? argv[1] : "unix:/dev/null/lva-test", 1);
     lva::sendspin::PulseSink sink;
     if (!sink.ok()) throw std::runtime_error("PA loop could not be created");
@@ -56,6 +67,35 @@ int main(int argc, char** argv) {
             }
             if (!progressed) throw std::runtime_error("no write progress after format change");
         }
+        if (argc == 3) {
+            const std::filesystem::path dir(argv[2]);
+            auto signal = [&](std::string name) { std::ofstream(dir / name).put('1'); };
+            auto wait = [&](std::string name) {
+                for (int i = 0; i < 500; ++i) {
+                    if (std::filesystem::exists(dir / name)) return;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                }
+                throw std::runtime_error("timed out waiting for " + name);
+            };
+            for (int i = 0; i < 3; ++i) {
+                const auto suffix = std::to_string(i);
+                signal("ready" + suffix);
+                wait("offline" + suffix);
+                const auto stalls = sink.Stalls();
+                for (int attempt = 0; attempt < 25 && sink.Stalls() == stalls; ++attempt) call();
+                if (sink.Stalls() == stalls) throw std::runtime_error("missing output stall");
+                signal("retry" + suffix);
+                wait("online" + suffix);
+                const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                while (!call() || drop) {
+                    if (std::chrono::steady_clock::now() >= until)
+                        throw std::runtime_error("sink failed to reconnect");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+            }
+            if (sink.Stalls() < 3) throw std::runtime_error("missing stall after successful writes");
+            std::puts("PASS three PulseAudio restarts with the same active sink");
+        }
         sink.Close();
         std::puts("PASS live null sink accepted partial writes before and after the format drain");
         return 0;
@@ -67,6 +107,7 @@ int main(int argc, char** argv) {
                 throw std::runtime_error("each expired write must count once");
         }
     }
+    if (sink.Stalls() != 1) throw std::runtime_error("wrong output stall count");
     call(); call(); call(); call();
     info.sample_rate = format.sample_rate = 48000;
     sink.Open(info);

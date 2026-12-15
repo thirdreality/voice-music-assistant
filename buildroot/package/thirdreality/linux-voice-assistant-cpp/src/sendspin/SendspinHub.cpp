@@ -74,6 +74,24 @@ class PauseState {
     bool paused_ = false;
 };
 
+// The client library ends a stream when transport is lost, but the
+// server may never send a final group/update. Do not keep routing to it.
+struct GroupSession {
+    bool connected = false;
+    bool playing = false;
+    bool reactivate_pending = false;
+    std::uint64_t disconnects = 0;
+
+    void Observe(bool online) {
+        if (connected && !online) ++disconnects;
+        connected = online;
+        if (!online) {
+            playing = false;
+            reactivate_pending = false;
+        }
+    }
+};
+
 constexpr const char* kSendspinConf     = "/data/conf/sendspin.json";
 constexpr const char* kSendspinStateDir = "/data/conf/sendspin-state";
 constexpr const char* kSoundLockPath    = "/tmp/sound_config.lock";
@@ -674,6 +692,7 @@ class PulseSink {
     }
 
     bool ok() const { return mainloop_ != nullptr; }
+    std::uint64_t Stalls() const { return stalls_.load(std::memory_order_relaxed); }
 
     void SetDuckingLevel(double level) {
         // Preserve the prior 0.25 fully ducked gain. Q15 fits int16 PCM * gain in int32.
@@ -684,6 +703,7 @@ class PulseSink {
         if (mainloop_ == nullptr) return;
         pa_threaded_mainloop_lock(mainloop_);
         stream_active_ = true;
+        stalled_ = false;
         next_stream_attempt_us_ = 0;
         consecutive_zero_writes_ = 0;
         last_zero_write_log_us_ = 0;
@@ -774,6 +794,7 @@ class PulseSink {
                             written = 0;
                             if (drop_data != nullptr) *drop_data = true;
                         } else {
+                            stalled_ = false;
                             consecutive_zero_writes_ = 0;
                             int negative = 0;
                             if (pa_stream_get_latency(stream_, latency_us,
@@ -811,12 +832,13 @@ class PulseSink {
                     }
 #endif
                     if (consecutive_zero_writes_ >= kMaxConsecutiveZeroWrites) {
-                        LVA_LOGW(kTag,
-                                 "PulseAudio made no write progress for about 100 ms; "
-                                 "dropping stale audio and reopening the stream");
+                        if (!stalled_) {
+                            stalled_ = true;
+                            stalls_.fetch_add(1, std::memory_order_relaxed);
+                            LVA_LOGW(kTag, "PulseAudio missed five write deadlines; reopening the stream");
+                        }
                         CloseStreamLocked();
                         consecutive_zero_writes_ = 0;
-                        last_zero_write_log_us_ = 0;
                         if (drop_data != nullptr) *drop_data = true;
                     }
                 }
@@ -989,6 +1011,8 @@ class PulseSink {
     bool stream_active_ = false;
     std::uint32_t sample_rate_ = 48000;
     std::uint8_t channels_ = 2;
+    std::atomic<std::uint64_t> stalls_{0};
+    bool stalled_ = false;  // Under the PA lock, cleared by progress or a new stream.
     unsigned consecutive_zero_writes_ = 0;
     std::int64_t last_zero_write_log_us_ = 0;  // LVA_DIAG_LOG throttle
     std::int64_t next_connect_attempt_us_ = 0;
@@ -1041,8 +1065,7 @@ struct SendspinHub::Impl : public PlayerRoleListener,
     // Deactivate() sent client/leave at this time; Reactivate() asked to
     // resume the yielded stream if it outlives kLeaveGraceUs.
     std::int64_t left_at_us = 0;
-    bool reactivate_pending = false;
-    bool group_playing = false;
+    GroupSession session;
     PauseState pause;
     int last_controller_volume = -1;
     std::string last_track;
@@ -1169,7 +1192,7 @@ struct SendspinHub::Impl : public PlayerRoleListener,
             return;
         }
         stream_open = true;
-        reactivate_pending = false;
+        session.reactivate_pending = false;
         sink.Open(*info);
         SetActive(true);
     }
@@ -1177,7 +1200,7 @@ struct SendspinHub::Impl : public PlayerRoleListener,
     void on_stream_end() override {
         LVA_LOGI(kTag, "stream end");
         stream_open = false;
-        reactivate_pending = false;
+        session.reactivate_pending = false;
         if (active.load(std::memory_order_acquire)) pause.StreamEnded(NowUs());
         SetActive(false);
         sink.Close();
@@ -1248,10 +1271,10 @@ struct SendspinHub::Impl : public PlayerRoleListener,
 
     void on_group_state(const GroupState& group) override {
         if (!group.playback_state.has_value()) return;
-        group_playing = (*group.playback_state == SendspinPlaybackState::PLAYING);
+        session.playing = (*group.playback_state == SendspinPlaybackState::PLAYING);
         LVA_LOGI(kTag, "group playback: %s",
-                 group_playing ? "playing" : "stopped");
-        if (group_playing) {
+                 session.playing ? "playing" : "stopped");
+        if (session.playing) {
             led.Resume();
         } else {
             led.Clear();
@@ -1346,11 +1369,12 @@ void SendspinHub::Stop() {
     LVA_LOGI(kTag, "stopping");
     d.client->stop();  // fires on_stream_end() for an open stream
     d.stream_open = false;
-    d.reactivate_pending = false;
+    d.session.reactivate_pending = false;
     d.SetActive(false);
     d.sink.Close();
-    if (d.group_playing) d.led.Clear();
-    d.group_playing = false;
+    if (d.session.playing) d.led.Clear();
+    d.session.playing = false;
+    d.session.connected = false;  // Explicit stop is not a network loss.
 }
 
 bool SendspinHub::IsStarted() const {
@@ -1361,14 +1385,20 @@ void SendspinHub::Loop() {
     Impl& d = *impl_;
     if (!d.client) return;
     d.client->loop();
-    if (!d.client->is_connected()) d.ClearPause();
+    const bool was_playing = d.session.playing;
+    d.session.Observe(d.client->is_connected());
+    if (!d.session.connected) {
+        d.ClearPause();
+        if (was_playing) d.led.Clear();
+        d.last_controller_volume = -1;
+    }
     d.led.Tick();
 #ifdef LVA_DIAG_LOG
     d.LogAudioStats();
 #endif
 
-    if (d.reactivate_pending && NowUs() - d.left_at_us >= kLeaveGraceUs) {
-        d.reactivate_pending = false;
+    if (d.session.reactivate_pending && NowUs() - d.left_at_us >= kLeaveGraceUs) {
+        d.session.reactivate_pending = false;
         if (!d.stream_open || d.active.load(std::memory_order_acquire) ||
             d.player == nullptr) {
             return;
@@ -1385,7 +1415,10 @@ bool SendspinHub::IsActive() const {
     return impl_->active.load(std::memory_order_acquire);
 }
 
-bool SendspinHub::IsGroupPlaying() const { return impl_->group_playing; }
+std::uint64_t SendspinHub::Disconnects() const { return impl_->session.disconnects; }
+std::uint64_t SendspinHub::OutputStalls() const { return impl_->sink.Stalls(); }
+
+bool SendspinHub::IsGroupPlaying() const { return impl_->session.playing; }
 bool SendspinHub::IsPaused() const { return impl_->pause.Paused(); }
 
 void SendspinHub::Play() {
@@ -1405,7 +1438,7 @@ void SendspinHub::Pause() {
 void SendspinHub::LeaveGroup() {
     Impl& d = *impl_;
     d.ClearPause();
-    if (!IsStarted() || !d.group_playing) return;
+    if (!IsStarted() || !d.session.playing) return;
     LVA_LOGI(kTag, "leaving group");
     d.client->leave();
 }
@@ -1417,7 +1450,7 @@ void SendspinHub::Deactivate() {
     LVA_LOGI(kTag, "yielding the speaker; leaving group");
     d.SetActive(false);
     d.sink.Close();
-    d.reactivate_pending = false;
+    d.session.reactivate_pending = false;
     d.left_at_us = NowUs();
     if (IsStarted()) d.client->leave();
 }
@@ -1425,10 +1458,10 @@ void SendspinHub::Deactivate() {
 void SendspinHub::Reactivate() {
     Impl& d = *impl_;
     if (!d.stream_open || d.active.load(std::memory_order_acquire)) return;
-    d.reactivate_pending = true;
+    d.session.reactivate_pending = true;
 }
 
-void SendspinHub::CancelReactivate() { impl_->reactivate_pending = false; }
+void SendspinHub::CancelReactivate() { impl_->session.reactivate_pending = false; }
 
 void SendspinHub::ConnectTo(const std::string& url) {
     if (!IsStarted()) {
