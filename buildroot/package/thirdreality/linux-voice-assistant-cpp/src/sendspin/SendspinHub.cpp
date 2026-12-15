@@ -74,6 +74,13 @@ class PauseState {
     bool paused_ = false;
 };
 
+// MA parks a stopped queue item with its title and frozen progress.
+// An empty metadata snapshot (including no progress) means it was removed.
+bool EmptyTrack(const TrackMetadata& m) {
+    return !m.progress && m.title.value_or("").empty() && m.artist.value_or("").empty() &&
+           !m.track && !m.year;
+}
+
 // The client library ends a stream when transport is lost, but the
 // server may never send a final group/update. Do not keep routing to it.
 struct GroupSession {
@@ -1237,6 +1244,10 @@ struct SendspinHub::Impl : public PlayerRoleListener,
     // --- MetadataRoleListener -----------------------------------------------
 
     void on_track_metadata(const TrackMetadata& m) override {
+        if (EmptyTrack(m)) {
+            on_metadata_clear();
+            return;
+        }
         if (!m.artist || !m.title) return;
         std::string track(*m.artist);
         track.append(" - ").append(*m.title);
@@ -1246,7 +1257,12 @@ struct SendspinHub::Impl : public PlayerRoleListener,
         LVA_LOGI(kTag, "now playing: %s", last_track.c_str());
     }
 
-    void on_metadata_clear() override { last_track.clear(); }
+    void on_metadata_clear() override {
+        last_track.clear();
+        // Do not cancel an in-flight local pause on a transient metadata
+        // reset while the old stream is still playing.
+        if (!stream_open) ClearPause();
+    }
 
     // --- ColorRoleListener --------------------------------------------------
 

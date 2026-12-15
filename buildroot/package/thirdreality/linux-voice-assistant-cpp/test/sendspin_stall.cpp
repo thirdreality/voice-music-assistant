@@ -6,6 +6,13 @@
 #include <stdexcept>
 
 static void CheckPauseState() {
+    ::sendspin::TrackMetadata track{};
+    if (!lva::sendspin::EmptyTrack(track)) throw std::runtime_error("empty queue not recognized");
+    track.title = "Title only";
+    if (lva::sendspin::EmptyTrack(track)) throw std::runtime_error("title-only item cleared");
+    track.title.reset();
+    track.progress = ::sendspin::MetadataProgressObject{1500, 19000, 0};
+    if (lva::sendspin::EmptyTrack(track)) throw std::runtime_error("frozen position cleared");
     lva::sendspin::PauseState state;
     state.StreamEnded(10);
     if (state.Paused()) throw std::runtime_error("ordinary end reported as pause");
