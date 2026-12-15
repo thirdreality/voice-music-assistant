@@ -1,4 +1,6 @@
 #include "entities/DiagnosticSensor.h"
+#include "entities/SendspinSwitchEntity.h"
+#include "entities/ThinkingSoundEntity.h"
 #include "protocol/ApiServer.h"
 #include "protocol/proto_ids.h"
 #include "state/ServerState.h"
@@ -155,7 +157,36 @@ static void CheckCapabilities(const char* backend, bool questions) {
     api.Stop(); loop.join();
 }
 
+static void CheckSwitchDefaults() {
+    state::ServerState state;
+    using Sound = entities::ThinkingSoundEntity;
+    Sound thinking(1, state), wake(2, state, Sound::Cue::Wake);
+    entities::SendspinSwitchEntity sendspin(3, [&] { return state.preferences.sendspin_enabled; },
+                                           [&](bool enabled) { state.preferences.sendspin_enabled = enabled; });
+    auto check = [](entities::Entity& entity, const char* id, bool disabled, bool enabled) {
+        ::ListEntitiesSwitchResponse info;
+        ::SwitchStateResponse value;
+        entity.OnListEntities([&](auto, const auto& message) {
+            info = static_cast<const ::ListEntitiesSwitchResponse&>(message);
+        });
+        entity.OnSubscribeStates([&](auto, const auto& message) {
+            value = static_cast<const ::SwitchStateResponse&>(message);
+        });
+        Check(info.key() == entity.key() && info.object_id() == id &&
+              info.disabled_by_default() == disabled && value.key() == entity.key() &&
+              value.state() == enabled, id);
+    };
+    check(thinking, "thinking_sound", true, false);
+    check(wake, "wake_sound", false, true);
+    check(sendspin, "sendspin", true, true);
+    state.preferences.thinking_sound = 1;
+    state.preferences.sendspin_enabled = false;
+    check(thinking, "thinking_sound", true, true);
+    check(sendspin, "sendspin", true, false);
+}
+
 int main() {
+    CheckSwitchDefaults();
     Check(::ListEntitiesSensorResponse::descriptor()->options().GetExtension(::id)
               == proto::kIdListEntitiesSensorResponse &&
           ::SensorStateResponse::descriptor()->options().GetExtension(::id)

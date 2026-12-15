@@ -78,6 +78,7 @@ void Application::RegisterEntities() {
                         .max_value = 1.0,
                         .step = 0.001,
                         .mode_enum = 1,  // BOX
+                        .disabled_by_default = true,
                         .getter =
                             [this] {
                                 const double fallback = use_openwakeword
@@ -97,6 +98,7 @@ void Application::RegisterEntities() {
                         .max_value = 1.0,
                         .step = 0.001,
                         .mode_enum = 1,
+                        .disabled_by_default = true,
                         .getter =
                             [this] {
                                 const double fallback = use_openwakeword
@@ -116,6 +118,7 @@ void Application::RegisterEntities() {
                         .max_value = 1.0,
                         .step = 0.001,
                         .mode_enum = 1,
+                        .disabled_by_default = true,
                         .getter =
                             [this] {
                                 return state.preferences.stop_word_sensitivity.value_or(
@@ -133,6 +136,7 @@ void Application::RegisterEntities() {
                         .max_value = 10.0,
                         .step = 0.1,
                         .mode_enum = 1,  // BOX
+                        .disabled_by_default = true,
                         .getter =
                             [this, default_ccd = cli.continue_conversation_delay] {
                                 return state.preferences.continue_conversation_delay.value_or(
@@ -153,6 +157,7 @@ void Application::RegisterEntities() {
                             .display_name = "Mic Noise Suppression",
                             .icon = "mdi:waveform",
                             .options = kNoiseOptions,
+                            .disabled_by_default = true,
                             .getter = [this]() -> std::string {
                                 const int idx =
                                     std::clamp(state.preferences.mic_noise_suppression, 0, 4);
@@ -230,6 +235,7 @@ void Application::RegisterEntities() {
                         .max_value = 250.0,
                         .step = 5.0,
                         .mode_enum = 2,  // SLIDER
+                        .disabled_by_default = true,
                         .getter =
                             [this] {
                                 return static_cast<double>(
@@ -286,6 +292,7 @@ void Application::RegisterEntities() {
                         .max_value = 12.0,
                         .step = 1.0,
                         .mode_enum = 1,
+                        .disabled_by_default = true,
                         .getter = [this] { return state.preferences.speech_boost_db; },
                         .setter = [this](double v) {
                             const int db = static_cast<int>(v + 0.5);
@@ -308,7 +315,7 @@ void Application::RegisterEntities() {
                 .max_value = 1.0,
                 .step = 0.001,
                 .mode_enum = 1,
-                .disabled_by_default = cutoff.advanced,
+                .disabled_by_default = true,
                 .getter = [this, field] { return (state.preferences.*field).value_or(0.0); },
                 .setter = [this, field](double value) {
                     auto& setting = state.preferences.*field;

@@ -26,6 +26,7 @@ void SendspinSwitchEntity::OnListEntities(const ResponseSink& sink) {
     resp.set_object_id(object_id());
     resp.set_key(key());
     resp.set_name(name());
+    resp.set_disabled_by_default(true);
     resp.set_entity_category(::ENTITY_CATEGORY_CONFIG);
     resp.set_icon("mdi:speaker-multiple");
     sink(lva::proto::kIdListEntitiesSwitchResponse, resp);

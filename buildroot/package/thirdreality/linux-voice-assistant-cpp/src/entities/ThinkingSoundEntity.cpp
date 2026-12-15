@@ -24,6 +24,7 @@ void ThinkingSoundEntity::OnListEntities(const ResponseSink& sink) {
     resp.set_object_id(object_id());
     resp.set_key(key());
     resp.set_name(name());
+    resp.set_disabled_by_default(cue_ == Cue::Thinking);
     resp.set_entity_category(::ENTITY_CATEGORY_CONFIG);
     resp.set_icon("mdi:music-note");
     sink(lva::proto::kIdListEntitiesSwitchResponse, resp);

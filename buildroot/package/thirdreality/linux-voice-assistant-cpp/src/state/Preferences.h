@@ -123,7 +123,6 @@ struct WakeCutoffSetting {
     const char* key;
     const char* name;
     std::optional<double> Preferences::*field;
-    bool advanced = false;
 };
 
 inline constexpr WakeCutoffSetting kWakeCutoffs[] = {
@@ -138,23 +137,23 @@ inline constexpr WakeCutoffSetting kWakeCutoffs[] = {
     {"verified_wake_word_2_cutoff", "Verified Wake Word 2 Cutoff",
      &Preferences::verified_wake_word_2_cutoff},
     {"tts_wake_word_1_cutoff", "TTS Wake Word 1 Cutoff",
-     &Preferences::tts_wake_word_1_cutoff, true},
+     &Preferences::tts_wake_word_1_cutoff},
     {"tts_wake_word_2_cutoff", "TTS Wake Word 2 Cutoff",
-     &Preferences::tts_wake_word_2_cutoff, true},
+     &Preferences::tts_wake_word_2_cutoff},
     {"tts_stop_word_cutoff", "TTS Stop Word Cutoff",
-     &Preferences::tts_stop_word_cutoff, true},
+     &Preferences::tts_stop_word_cutoff},
     {"linear_playback_wake_word_1_cutoff", "Linear Playback Wake Word 1 Cutoff",
-     &Preferences::linear_playback_wake_word_1_cutoff, true},
+     &Preferences::linear_playback_wake_word_1_cutoff},
     {"linear_playback_wake_word_2_cutoff", "Linear Playback Wake Word 2 Cutoff",
-     &Preferences::linear_playback_wake_word_2_cutoff, true},
+     &Preferences::linear_playback_wake_word_2_cutoff},
     {"linear_playback_stop_word_cutoff", "Linear Playback Stop Word Cutoff",
-     &Preferences::linear_playback_stop_word_cutoff, true},
+     &Preferences::linear_playback_stop_word_cutoff},
     {"linear_tts_wake_word_1_cutoff", "Linear TTS Wake Word 1 Cutoff",
-     &Preferences::linear_tts_wake_word_1_cutoff, true},
+     &Preferences::linear_tts_wake_word_1_cutoff},
     {"linear_tts_wake_word_2_cutoff", "Linear TTS Wake Word 2 Cutoff",
-     &Preferences::linear_tts_wake_word_2_cutoff, true},
+     &Preferences::linear_tts_wake_word_2_cutoff},
     {"linear_tts_stop_word_cutoff", "Linear TTS Stop Word Cutoff",
-     &Preferences::linear_tts_stop_word_cutoff, true},
+     &Preferences::linear_tts_stop_word_cutoff},
 };
 
 }  // namespace lva::state

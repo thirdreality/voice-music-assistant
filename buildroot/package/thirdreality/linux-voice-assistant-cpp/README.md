@@ -32,6 +32,17 @@ aarch64, Buildroot).
 
 ### HA entities
 
+On first discovery, HA leaves the **Thinking Sound** and **Sendspin**
+switches disabled. The thinking tone defaults to off and the Sendspin
+client defaults to running. Enable either switch on the device page to
+change its setting. **Wake Sound** remains available by default.
+
+To adjust individual
+thresholds, noise suppression, speech boost, gain, pre-roll, conversation
+delay or local speech rate, open the device's disabled entities and enable
+the settings you need. Existing entity IDs and enabled settings are retained
+when updating the firmware.
+
 | Entity | object_id |
 |---|---|
 | Media Player | `linux_voice_assistant_media_player` |
