@@ -52,6 +52,12 @@ class Preferences {
     std::optional<double> linear_tts_wake_word_2_cutoff;
     std::optional<double> linear_tts_stop_word_cutoff;
 
+    // HA applies one multiplier to the channel selected for this turn.
+    std::string ha_audio_gain_mode = "Standard";
+    double ha_audio_multiplier = 1.0;
+    double ha_auto_gain_limit = 1.5;
+    std::optional<int> ha_command_pre_roll_ms;
+
     int speech_boost_db = 0;  // 0..12, processed speech only
 
     // WebRTC noise suppression, 0 = off, 1..4 = suppression strength.

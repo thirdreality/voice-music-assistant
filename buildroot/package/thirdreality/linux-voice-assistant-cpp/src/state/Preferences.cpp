@@ -208,6 +208,16 @@ void PopulateFromJson(Preferences& out,
         }
         return std::nullopt;
     };
+    if (const auto it = obj.find("ha_audio_gain_mode"); it != obj.end() &&
+        (*it == "Auto" || *it == "Manual"))
+        out.ha_audio_gain_mode = it->get<std::string>();
+    if (auto value = load_optional_double("ha_audio_multiplier"); value && *value >= .5 && *value <= 2)
+        out.ha_audio_multiplier = *value;
+    if (auto value = load_optional_double("ha_auto_gain_limit"); value && *value >= 1 && *value <= 2)
+        out.ha_auto_gain_limit = *value;
+    if (auto value = load_optional_double("ha_command_pre_roll_ms");
+        value && *value >= 0 && *value <= 2000 && std::trunc(*value) == *value)
+        out.ha_command_pre_roll_ms = static_cast<int>(*value);
     out.wake_word_1_sensitivity = load_optional_double("wake_word_1_sensitivity");
     out.wake_word_2_sensitivity = load_optional_double("wake_word_2_sensitivity");
     out.stop_word_sensitivity   = load_optional_double("stop_word_sensitivity");
@@ -263,6 +273,13 @@ void ApplyToJson(const Preferences& prefs, nlohmann::json& obj) {
         }
     }
 
+    obj["ha_audio_gain_mode"] = prefs.ha_audio_gain_mode;
+    obj["ha_audio_multiplier"] = prefs.ha_audio_multiplier;
+    obj["ha_auto_gain_limit"] = prefs.ha_auto_gain_limit;
+    if (prefs.ha_command_pre_roll_ms)
+        obj["ha_command_pre_roll_ms"] = *prefs.ha_command_pre_roll_ms;
+    else
+        obj.erase("ha_command_pre_roll_ms");
     obj["speech_boost_db"] = prefs.speech_boost_db;
     obj["mic_noise_suppression"] = prefs.mic_noise_suppression;
 
@@ -400,6 +417,10 @@ std::set<std::string> Preferences::ChangedFields(const Preferences& previous) co
     changed("volume", volume, previous.volume);
     changed("thinking_sound", thinking_sound, previous.thinking_sound);
     changed("mic_mute", mic_mute, previous.mic_mute);
+    changed("ha_audio_gain_mode", ha_audio_gain_mode, previous.ha_audio_gain_mode);
+    changed("ha_audio_multiplier", ha_audio_multiplier, previous.ha_audio_multiplier);
+    changed("ha_auto_gain_limit", ha_auto_gain_limit, previous.ha_auto_gain_limit);
+    changed("ha_command_pre_roll_ms", ha_command_pre_roll_ms, previous.ha_command_pre_roll_ms);
     changed("speech_boost_db", speech_boost_db, previous.speech_boost_db);
     changed("mic_noise_suppression", mic_noise_suppression, previous.mic_noise_suppression);
     changed("wake_word_1_sensitivity", wake_word_1_sensitivity, previous.wake_word_1_sensitivity);

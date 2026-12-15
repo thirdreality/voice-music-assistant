@@ -94,7 +94,7 @@ class Satellite {
 
     void StartPipeline(const PendingWake& wake);
     void OpenStreamToHa(const std::string& wake_word_phrase, const PendingWake& wake,
-                        std::uint32_t wake_audio_bytes);
+                        std::uint32_t wake_audio_bytes, bool playback_at_wake);
     std::string WakeWordPhraseFor(const std::string& model_id) const;
     void StopAudioStreaming();
     // Open the mic and ask HA to start listening (continued conversation).

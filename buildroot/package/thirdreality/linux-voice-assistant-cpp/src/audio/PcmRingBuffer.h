@@ -41,6 +41,9 @@ class PcmRingBuffer {
     std::size_t Read(std::int16_t* dst, std::size_t n,
                      std::optional<std::size_t>* capture_end = nullptr);
 
+    // Consumer only. Copy unread whole frames without advancing the tail.
+    std::size_t Peek(std::int16_t* dst, std::size_t n, std::size_t offset = 0) const noexcept;
+
     // Monotonic write cursor in interleaved samples, with unsigned wraparound.
     std::size_t WritePosition() const noexcept;
 

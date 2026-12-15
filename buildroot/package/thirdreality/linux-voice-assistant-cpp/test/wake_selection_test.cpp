@@ -119,6 +119,17 @@ int main(int argc, char** argv) {
     Check(argc == 3, "supply the packaged wakeword directory and a temporary preference path");
     TestVoiceBackendMigration(argv[2]);
     TestStartupMerge(argv[2]);
+    std::ofstream(argv[2]) << R"({"mic_auto_gain":31,"mic_gain":30,"ha_audio_gain_mode":"bad","ha_audio_multiplier":0,"ha_auto_gain_limit":5,"ha_command_pre_roll_ms":-10})";
+    const auto defaults = state::Preferences::LoadFromFile(argv[2]);
+    Check(defaults.ha_audio_gain_mode == "Standard" && defaults.ha_audio_multiplier == 1 &&
+          defaults.ha_auto_gain_limit == 1.5 && !defaults.ha_command_pre_roll_ms, "unsafe gain migration");
+    auto updated = defaults;
+    updated.ha_audio_gain_mode = "Auto";
+    updated.ha_audio_multiplier = .75;
+    updated.ha_auto_gain_limit = 1.25;
+    updated.ha_command_pre_roll_ms = 700;
+    Check(updated.SaveFields(argv[2], updated.ChangedFields(defaults)), "persist gain mode");
+    Check(state::Preferences::LoadFromFile(argv[2]).ChangedFields(updated).empty(), "gain restart");
     const std::filesystem::path models = argv[1];
     const auto dir = models / "microwakeword";
     audio::PcmRingBuffer input(1024), linear(1024);

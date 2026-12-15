@@ -20,6 +20,7 @@ class SelectEntity final : public Entity {
         std::string display_name;
         std::string icon;
         std::vector<std::string> options;
+        bool disabled_by_default = false;
         Getter getter;
         Setter setter;
     };

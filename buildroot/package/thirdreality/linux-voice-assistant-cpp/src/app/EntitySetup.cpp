@@ -318,6 +318,63 @@ void Application::RegisterEntities() {
             }));
     }
 
+    // The retired mic_gain Number accepted 0..31. Never reinterpret those
+    // values or its stored mic_auto_gain as a server-side amplitude factor.
+    using lva::entities::NumberEntity;
+    using lva::entities::SelectEntity;
+    state.entities.push_back(std::make_unique<SelectEntity>(
+        next_key++, SelectEntity::Config{
+            .object_id = "ha_audio_gain_mode",
+            .display_name = "Mic Auto Gain",
+            .icon = "mdi:microphone-plus",
+            .options = {"Standard", "Manual", "Auto"},
+            .disabled_by_default = true,
+            .getter = [this] { return state.preferences.ha_audio_gain_mode; },
+            .setter = [this](const std::string& mode) {
+                if (mode != "Standard" && mode != "Manual" && mode != "Auto") return;
+                if (state.preferences.ha_audio_gain_mode == mode) return;
+                state.preferences.ha_audio_gain_mode = mode;
+                if (!state.SavePreferences()) LVA_LOGW(kTag, "cannot save HA gain mode");
+            },
+        }));
+    auto add_gain = [this, &next_key](const char* id, const char* name, double minimum,
+                                      double lva::state::Preferences::*field) {
+        state.entities.push_back(std::make_unique<NumberEntity>(
+            next_key++, NumberEntity::Config{
+                .object_id = id,
+                .display_name = name,
+                .icon = "mdi:tune",
+                .min_value = minimum,
+                .max_value = 2.0,
+                .step = 0.05,
+                .disabled_by_default = true,
+                .getter = [this, field] { return state.preferences.*field; },
+                .setter = [this, field](double value) {
+                    if (state.preferences.*field == value) return;
+                    state.preferences.*field = value;
+                    if (!state.SavePreferences()) LVA_LOGW(kTag, "cannot save HA audio multiplier");
+                },
+            }));
+    };
+    add_gain("ha_audio_multiplier", "HA Audio Multiplier", 0.5, &lva::state::Preferences::ha_audio_multiplier);
+    add_gain("ha_auto_gain_limit", "HA Auto Gain Limit", 1.0, &lva::state::Preferences::ha_auto_gain_limit);
+
+    state.entities.push_back(std::make_unique<NumberEntity>(
+        next_key++, NumberEntity::Config{
+            .object_id = "ha_command_pre_roll_ms",
+            .display_name = "HA Command Pre-roll (ms)",
+            .icon = "mdi:timer-outline",
+            .min_value = 0,
+            .max_value = 2000,
+            .step = 10,
+            .disabled_by_default = true,
+            .getter = [this] { return state.preferences.ha_command_pre_roll_ms.value_or(state.wake_pre_roll_ms); },
+            .setter = [this](double value) {
+                state.preferences.ha_command_pre_roll_ms = static_cast<int>(value + 0.5);
+                if (!state.SavePreferences()) LVA_LOGW(kTag, "cannot save HA command pre-roll");
+            },
+        }));
+
     LVA_LOGI(kTag, "registered %zu entities", state.entities.size());
 
     if (update_entity_ptr != nullptr) {

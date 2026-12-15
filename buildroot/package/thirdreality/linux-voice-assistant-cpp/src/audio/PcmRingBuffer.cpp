@@ -70,14 +70,13 @@ std::size_t PcmRingBuffer::Write(const std::int16_t* src, std::size_t n,
     return to_write;
 }
 
-std::size_t PcmRingBuffer::Read(std::int16_t* dst, std::size_t n,
-                                std::optional<std::size_t>* capture_end) {
-    if (capture_end) capture_end->reset();
+std::size_t PcmRingBuffer::Peek(std::int16_t* dst, std::size_t n, std::size_t offset) const noexcept {
     const std::size_t avail   = Size();
-    const std::size_t to_read = WholeFrames(std::min(n, avail));
+    if (offset >= avail || offset != WholeFrames(offset)) return 0;
+    const std::size_t to_read = WholeFrames(std::min(n, avail - offset));
     if (to_read == 0) return 0;
 
-    const std::size_t t      = tail_.load(std::memory_order_relaxed);
+    const std::size_t t      = tail_.load(std::memory_order_relaxed) + offset;
     const std::size_t cap    = mask_ + 1;
     const std::size_t pos    = t & mask_;
     const std::size_t first  = std::min(to_read, cap - pos);
@@ -88,6 +87,15 @@ std::size_t PcmRingBuffer::Read(std::int16_t* dst, std::size_t n,
                     (to_read - first) * sizeof(std::int16_t));
     }
 
+    return to_read;
+}
+
+std::size_t PcmRingBuffer::Read(std::int16_t* dst, std::size_t n,
+                                std::optional<std::size_t>* capture_end) {
+    if (capture_end) capture_end->reset();
+    const auto to_read = Peek(dst, n);
+    if (to_read == 0) return 0;
+    const auto t = tail_.load(std::memory_order_relaxed);
     if (capture_end && !capture_positions_.empty()) {
         const auto last_frame = ((t + to_read - channel_count_) & mask_) / channel_count_;
         *capture_end = capture_positions_[last_frame];

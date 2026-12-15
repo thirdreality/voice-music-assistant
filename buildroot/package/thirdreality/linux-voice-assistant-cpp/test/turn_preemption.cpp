@@ -393,7 +393,14 @@ void HaReply(Speaker& s, bool tts) {
 void TestSingleWakeContinuation() {
     Speaker s;
     s.state.preferences.active_wake_words = {"test"};
+    s.state.preferences.ha_audio_gain_mode = "Auto";
+    std::vector<std::int16_t> audio(6400);
+    for (int i = 1600; i < 6400; ++i) audio[i] = i % 2 ? 700 : -700;
+    s.input.Write(audio.data(), audio.size());
     s.Wake();
+    Check(s.last_start.audio_settings().volume_multiplier() == 1.5f, "automatic request gain");
+    s.state.preferences.ha_audio_gain_mode = "Manual";
+    s.state.preferences.ha_audio_multiplier = 1.25;
     Check(s.starts == 1 && s.last_start.wake_word_phrase() == "test", "missing real wake");
     s.foreground.Finish();
     for (bool tts : {false, true}) {
@@ -401,6 +408,7 @@ void TestSingleWakeContinuation() {
         HaReply(s, tts);
         if (tts) s.foreground.Finish();
         s.voice.OnLoopTick();
+        Check(s.last_start.audio_settings().volume_multiplier() == 1.25f, "continuation did not refresh multiplier");
         Check(s.starts == before + 1 && s.last_start.wake_word_phrase().empty() &&
               s.last_start.wake_word_id().empty() && !s.last_start.wake_word_audio_bytes() &&
               !s.last_start.wake_word_audio_bytes2(), "continuation repeated a real wake");

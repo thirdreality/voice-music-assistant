@@ -54,6 +54,10 @@ aarch64, Buildroot).
 | Continue Conversation Delay | `continue_conversation_delay` |
 | Mic Noise Suppression | `mic_noise` |
 | STT Speech Boost (dB) | `speech_boost_db` |
+| Mic Auto Gain | `ha_audio_gain_mode` |
+| HA Audio Multiplier | `ha_audio_multiplier` |
+| HA Auto Gain Limit | `ha_auto_gain_limit` |
+| HA Command Pre-roll (ms) | `ha_command_pre_roll_ms` |
 | Speech Processing | `speech_processing` |
 | Speech Rate (Local TTS) | `speech_rate` |
 | Sendspin | `sendspin` |
@@ -64,6 +68,25 @@ aarch64, Buildroot).
 The Mute switch disables microphone input and wake-word detection. Music,
 announcements, TTS and timer sounds continue playing while the microphone
 is muted. Mute feedback tones play only when speaker playback is idle.
+
+### HA speech gain and diagnostics
+
+**Mic Auto Gain** sets the multiplier sent with each HA listening request.
+Local recognition, wake detection and speaker volume retain their own settings.
+Changes apply to the next request, including a continued conversation.
+
+| Mode | Behavior |
+|---|---|
+| Standard (default) | Send 1.0 to preserve the microphone signal. |
+| Manual | Use **HA Audio Multiplier**, from 0.5 to 2.0. Higher settings can clip loud speech. |
+| Auto | Estimate a multiplier from the buffered audio, up to **HA Auto Gain Limit** (1.0 to 2.0, default 1.5). |
+
+Auto checks the enhanced signal for varying speech levels and limits the
+increase using peaks on both channels. It falls back to 1.0 for steady noise,
+little or no buffered speech, or an active **STT Speech Boost** setting.
+An immediate follow-up often has no buffered speech. During speaker playback
+all modes use 1.0. The factor stays fixed throughout a request, so a louder
+command can still clip. Start with **Standard** and change one control at a time.
 
 ### Background internet access
 
@@ -117,9 +140,13 @@ to leave capture headroom between ticks. Capture never overwrites unread frames.
 A detection carries the capture position of the last PCM frame consumed by
 the wake detector. A verified wake uses that position for its pre-roll
 boundary so frames captured during inference remain part of the command.
-For ordinary Assist, streaming starts before the wake chime and includes up to
-`--wake-pre-roll-ms` of audio before the detection. The default is 400 ms and
-the range is 0 to 2000. Audio captured after detection is kept even with a zero
+For ordinary Assist, streaming starts before the wake chime. Set **HA Command
+Pre-roll (ms)** to include 0 to 2000 ms of audio before detection. Until
+configured in HA, this follows `--wake-pre-roll-ms` (default 400 ms). Try
+600 ms if you speak immediately after the wake word. Longer settings send
+more room audio and may include the wake word in the transcript. This
+setting leaves the verified wake boundary unchanged.
+Audio captured after detection is kept even with a zero
 lead-in. HA treats this lead-in as part of the command. Hardware-loopback AEC
 on the default ALSA backend processes speaker output while the chime plays.
 

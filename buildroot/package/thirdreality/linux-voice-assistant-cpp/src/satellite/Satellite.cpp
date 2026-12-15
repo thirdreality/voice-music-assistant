@@ -12,6 +12,7 @@
 
 #include "audio/AudioCapture.h"
 #include "audio/ExternalWakeWord.h"
+#include "audio/HaAudioGain.h"
 #include "audio/IAudioPlayer.h"
 #include "audio/MicroWakeWord.h"
 #include "audio/OpenWakeWord.h"
@@ -325,7 +326,8 @@ void Satellite::StartPipeline(const PendingWake& wake) {
     if (!local_voice && state_.RequestedVoiceBackend() != "ha") return;
     const bool check_requested = !wake.model_id.empty() && VerificationRequested();
     // Player state detects playback even when the AFE has no render reference.
-    const bool bypass_check = check_requested && PlaybackActive();
+    const bool playback_at_wake = barge_in || timer_ringing_ || PlaybackActive();
+    const bool bypass_check = check_requested && playback_at_wake;
     const bool verify = check_requested && !bypass_check && wake.aligned_capture_position;
     // Never turn a verification-only hit into a barge-in or an ordinary turn.
     if (wake.requires_verification && !verify) return;
@@ -360,8 +362,10 @@ void Satellite::StartPipeline(const PendingWake& wake) {
     std::uint32_t wake_audio_bytes = 0;
     if (!local_voice) {
         const auto channels = mic_ring_.ChannelCount();
-        const int pre_roll_ms = verify ? kWakeCheckPreRollMs
-                                       : std::clamp(state_.wake_pre_roll_ms, 0, kWakeHistoryMs);
+        // The verified prefix describes the actual detector boundary. Never
+        // shorten it to compensate for a server-side STT trim.
+        const int ordinary_ms = state_.preferences.ha_command_pre_roll_ms.value_or(state_.wake_pre_roll_ms);
+        const int pre_roll_ms = verify ? kWakeCheckPreRollMs : std::clamp(ordinary_ms, 0, kWakeHistoryMs);
         const auto retained = mic_ring_.KeepFrom(
             wake.capture_position, pre_roll_ms * kSamplesPerMs * channels);
         if (verify) {
@@ -418,7 +422,7 @@ void Satellite::StartPipeline(const PendingWake& wake) {
         wake_detected_at_ = wake.detected_at;
         first_audio_pending_ = true;
         if (bypass_check) LVA_LOGD(kTag, "HA wake verification bypassed during speaker playback");
-        OpenStreamToHa(wake_word_phrase, wake, wake_audio_bytes);
+        OpenStreamToHa(wake_word_phrase, wake, wake_audio_bytes, playback_at_wake);
         if (is_streaming_audio_) PumpAudioToHa();
     }
     if (wake_audio_bytes != 0 || (bypass_check && is_streaming_audio_)) return;
@@ -448,7 +452,7 @@ void Satellite::StartPipeline(const PendingWake& wake) {
 }
 
 void Satellite::OpenStreamToHa(const std::string& wake_word_phrase, const PendingWake& wake,
-                               std::uint32_t wake_audio_bytes) {
+                               std::uint32_t wake_audio_bytes, bool playback_at_wake) {
     if (!pipeline_active_) return;
 
     if (!state_.broadcast || !state_.has_voice_client ||
@@ -466,9 +470,8 @@ void Satellite::OpenStreamToHa(const std::string& wake_word_phrase, const Pendin
         if (mic_ring_.ChannelCount() == 2) req.set_wake_word_audio_bytes2(wake_audio_bytes);
         req.set_wake_word_probability(wake.prob);
     }
-    // HA multiplies the streamed audio by audio_settings.volume_multiplier.
-    // An absent field decodes as 0.0 and silences the whole utterance.
-    req.mutable_audio_settings()->set_volume_multiplier(1.0f);
+    const float gain = lva::audio::HaAudioGain(state_.preferences, mic_ring_, playback_at_wake);
+    req.mutable_audio_settings()->set_volume_multiplier(gain);
     if (!state_.broadcast(lva::proto::kIdVoiceAssistantRequest, req)) {
         LVA_LOGW(kTag, "HA voice pipeline request was not delivered");
         ResetHaPipeline("HA voice request not delivered");
@@ -622,7 +625,8 @@ void Satellite::BeginListening() {
     pipeline_active_    = true;
     ::VoiceAssistantRequest req;
     req.set_start(true);
-    req.mutable_audio_settings()->set_volume_multiplier(1.0f);
+    const float gain = lva::audio::HaAudioGain(state_.preferences, mic_ring_, PlaybackActive());
+    req.mutable_audio_settings()->set_volume_multiplier(gain);
     if (!active_wake_phrase_.empty()) {
         req.set_wake_word_phrase(active_wake_phrase_);
     }
