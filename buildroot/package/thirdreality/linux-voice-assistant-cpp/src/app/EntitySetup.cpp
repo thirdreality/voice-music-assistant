@@ -6,6 +6,7 @@
 #include "audio/AudioCapture.h"
 #include "audio/LibMpvPlayer.h"
 #include "audio/WebRtcProcessor.h"
+#include "entities/DiagnosticSensor.h"
 #include "entities/EventEntity.h"
 #include "entities/MediaPlayerEntity.h"
 #include "entities/MuteSwitchEntity.h"
@@ -374,6 +375,45 @@ void Application::RegisterEntities() {
                 if (!state.SavePreferences()) LVA_LOGW(kTag, "cannot save HA command pre-roll");
             },
         }));
+
+    using lva::entities::DiagnosticSensor;
+    auto add_sensor = [this, &next_key](const char* id, const char* name, const char* unit,
+                                        int decimals, DiagnosticSensor::Getter getter) {
+        diagnostics.push_back(RegisterEntity(state, std::make_unique<DiagnosticSensor>(
+            next_key++, id, name, unit, decimals, std::move(getter))));
+    };
+    add_sensor("ha_applied_gain", "HA Applied Gain", "", 2,
+               [this] { return state.voice_diagnostics.gain; });
+    add_sensor("ha_enhanced_peak", "HA Enhanced Audio Peak", "%", 2,
+               [this] { return state.voice_diagnostics.enhanced_peak_pct; });
+    add_sensor("ha_raw_peak", "HA Raw Audio Peak", "%", 2,
+               [this] { return state.voice_diagnostics.raw_peak_pct; });
+    add_sensor("ha_first_packet_ms", "Wake to First Audio", "ms", 0,
+               [this] { return state.voice_diagnostics.first_packet_ms; });
+    add_sensor("ha_transcription_ms", "End of Speech to Transcript", "ms", 0,
+               [this] { return state.voice_diagnostics.transcription_ms; });
+    add_sensor("ha_wake_accepted", "HA Wake Checks Accepted", "", 0,
+               [this] { return state.voice_diagnostics.checks_accepted; });
+    add_sensor("ha_wake_rejected", "HA Wake Checks Rejected", "", 0,
+               [this] { return state.voice_diagnostics.checks_rejected; });
+    add_sensor("ha_wake_errors", "HA Wake Check Errors", "", 0,
+               [this] { return state.voice_diagnostics.check_errors; });
+    add_sensor("mic_dropped_frames", "Mic Upload Ring Dropped Frames", "", 0,
+               [this]() -> std::optional<float> {
+                   if (!audio_capture) return std::nullopt;
+                   return audio_capture->DroppedFrames();
+               });
+
+    add_sensor("sendspin_disconnects", "Sendspin Disconnects", "", 0,
+               [this]() -> std::optional<float> {
+                   if (!sendspin_hub) return std::nullopt;
+                   return sendspin_hub->Disconnects();
+               });
+    add_sensor("sendspin_output_stalls", "Sendspin Output Stalls", "", 0,
+               [this]() -> std::optional<float> {
+                   if (!sendspin_hub) return std::nullopt;
+                   return sendspin_hub->OutputStalls();
+               });
 
     LVA_LOGI(kTag, "registered %zu entities", state.entities.size());
 

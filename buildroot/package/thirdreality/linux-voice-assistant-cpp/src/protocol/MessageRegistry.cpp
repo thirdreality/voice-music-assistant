@@ -22,6 +22,8 @@ std::string_view MessageName(std::uint32_t id) noexcept {
         case kIdSubscribeStatesRequest:                return "SubscribeStatesRequest";
         case kIdSubscribeHomeAssistantStatesRequest:   return "SubscribeHomeAssistantStatesRequest";
 
+        case kIdListEntitiesSensorResponse:            return "ListEntitiesSensorResponse";
+        case kIdSensorStateResponse:                   return "SensorStateResponse";
         case kIdListEntitiesSwitchResponse:            return "ListEntitiesSwitchResponse";
         case kIdSwitchStateResponse:                   return "SwitchStateResponse";
         case kIdSwitchCommandRequest:                  return "SwitchCommandRequest";

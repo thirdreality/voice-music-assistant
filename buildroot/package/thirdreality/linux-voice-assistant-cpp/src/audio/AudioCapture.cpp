@@ -326,12 +326,12 @@ std::optional<PcmRingBuffer::CaptureRange> AudioCapture::PublishSpeech(
     }
     if (written < n) {
         const std::size_t dropped = n - written;
-        dropped_samples_ += dropped;
-        if (dropped_samples_ - last_drop_log_at_ >= 160'000) {
+        const auto total = dropped_samples_.fetch_add(dropped, std::memory_order_relaxed) + dropped;
+        if (total - last_drop_log_at_ >= 160'000) {
             LVA_LOGW(kTag,
                      "ring overrun: %llu samples dropped since start",
-                     static_cast<unsigned long long>(dropped_samples_));
-            last_drop_log_at_ = dropped_samples_;
+                     static_cast<unsigned long long>(total));
+            last_drop_log_at_ = total;
         }
     }
     for (PcmRingBuffer* tap : taps_) {

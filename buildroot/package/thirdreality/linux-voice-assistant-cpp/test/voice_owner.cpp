@@ -1,3 +1,4 @@
+#include "entities/DiagnosticSensor.h"
 #include "protocol/ApiServer.h"
 #include "protocol/proto_ids.h"
 #include "state/ServerState.h"
@@ -32,6 +33,8 @@ struct Peer {
     unsigned configs = 0, rejected = 0, completed = 0, states = 0;
     ::HelloResponse hello;
     ::DeviceInfoResponse info;
+    ::ListEntitiesSensorResponse sensor;
+    ::SensorStateResponse reading;
     ::DeviceCapabilitiesResponse capabilities;
     unsigned capability_replies = 0;
     explicit Peer(sockaddr_in addr, bool login = true) {
@@ -65,6 +68,10 @@ struct Peer {
                 if (frame.msg_type_id == proto::kIdPingResponse) return counts;
                 if (frame.msg_type_id == proto::kIdHelloResponse)
                     Check(hello.ParseFromArray(frame.payload.data(), frame.payload.size()), "hello parse");
+                if (frame.msg_type_id == proto::kIdListEntitiesSensorResponse)
+                    Check(sensor.ParseFromArray(frame.payload.data(), frame.payload.size()), "sensor info");
+                if (frame.msg_type_id == proto::kIdSensorStateResponse)
+                    Check(reading.ParseFromArray(frame.payload.data(), frame.payload.size()), "sensor state");
                 if (frame.msg_type_id == proto::kIdDeviceInfoResponse)
                     Check(info.ParseFromArray(frame.payload.data(), frame.payload.size()), "device info parse");
                 if (frame.msg_type_id == proto::kIdDeviceCapabilitiesResponse) {
@@ -113,6 +120,9 @@ static void CheckCapabilities(const char* backend, bool questions) {
     auto addr = TestAddress();
     state::ServerState state;
     state.preferences.voice_backend = backend;
+    state.entities.push_back(std::make_unique<entities::DiagnosticSensor>(
+        18, "ha_raw_peak", "HA Raw Audio Peak", "%", 2,
+        [&] { return state.voice_diagnostics.raw_peak_pct; }));
     proto::ApiServer api(state, {.bind_address="127.0.0.1", .port=ntohs(addr.sin_port)});
     Check(api.Start(), "capabilities API start");
     std::thread loop([&]{api.Run();});
@@ -129,8 +139,14 @@ static void CheckCapabilities(const char* backend, bool questions) {
         const unsigned expected = 1 | 4 | 8 | 16 | 64 | 128 | (questions ? 32 : 0);
         Check(client.info.voice_assistant_feature_flags() == expected, "legacy voice flags");
         client.Send(proto::kIdAuthenticationRequest, ::AuthenticationRequest{});
+        client.Send(proto::kIdListEntitiesRequest, ::ListEntitiesRequest{});
+        client.Send(proto::kIdSubscribeStatesRequest, ::SubscribeStatesRequest{});
         client.Send(proto::kIdDeviceCapabilitiesRequest, ::DeviceCapabilitiesRequest{});
         client.Barrier();
+        Check(client.sensor.key() == 18 && client.sensor.disabled_by_default() &&
+              client.sensor.entity_category() == ENTITY_CATEGORY_DIAGNOSTIC &&
+              client.sensor.unit_of_measurement() == "%" && client.reading.key() == 18 &&
+              client.reading.missing_state(), "missing diagnostic was reported as silence");
         Check(client.capability_replies == 1 &&
               client.capabilities.voice_assistant().feature_flags() == expected, "API 1.15 voice flags");
         Check(!client.capabilities.sendspin().feature_flags() && !client.capabilities.wizard().configured(),
@@ -140,6 +156,10 @@ static void CheckCapabilities(const char* backend, bool questions) {
 }
 
 int main() {
+    Check(::ListEntitiesSensorResponse::descriptor()->options().GetExtension(::id)
+              == proto::kIdListEntitiesSensorResponse &&
+          ::SensorStateResponse::descriptor()->options().GetExtension(::id)
+              == proto::kIdSensorStateResponse, "sensor message IDs");
     CheckCapabilities("ha", true);
     CheckCapabilities("local", false);
     auto addr = TestAddress();

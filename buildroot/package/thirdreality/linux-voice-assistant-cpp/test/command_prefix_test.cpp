@@ -101,6 +101,18 @@ static void CheckHaPrefix(bool verify, bool play_music, int override_ms = -1, in
         expected_raw.append(reinterpret_cast<const char*>(&pcm[f*2+1]),2);
     }
     Require(speech == expected_speech && raw == expected_raw, "missing or reordered first syllable samples");
+    const auto& metrics = state.voice_diagnostics;
+    Require(metrics.raw_peak_pct && metrics.raw_peak_pct == metrics.enhanced_peak_pct &&
+            *metrics.raw_peak_pct > 97 && metrics.first_packet_ms, "dual audio diagnostics");
+    if (verify && !play_music) {
+        ::VoiceAssistantEventResponse event;
+        event.set_event_type(::VOICE_ASSISTANT_WAKE_WORD_REJECTED);
+        sat.HandleMessage(proto::kIdVoiceAssistantEventResponse, event);
+        Require(metrics.checks_rejected == 1 && !metrics.checks_accepted && !metrics.check_errors,
+                "wake rejection not counted");
+    }
+    sat.OnDisconnected();
+    Require(!metrics.gain && !metrics.enhanced_peak_pct && !metrics.raw_peak_pct, "stale peaks");
 }
 
 class CaptureStt final : public audio::ISpeechToText {

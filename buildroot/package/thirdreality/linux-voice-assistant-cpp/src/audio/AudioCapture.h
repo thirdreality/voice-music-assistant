@@ -85,6 +85,10 @@ class AudioCapture {
         return running_.load(std::memory_order_relaxed);
     }
 
+    std::uint64_t DroppedFrames() const noexcept {
+        return dropped_samples_.load(std::memory_order_relaxed);
+    }
+
     std::uint64_t SamplesCaptured() const noexcept {
         return samples_captured_.load(std::memory_order_relaxed);
     }
@@ -125,7 +129,7 @@ class AudioCapture {
     std::atomic<bool>        stop_requested_{false};
     std::atomic<std::uint64_t> samples_captured_{0};
 
-    std::uint64_t            dropped_samples_  = 0;
+    std::atomic<std::uint64_t> dropped_samples_{0};
     std::uint64_t            last_drop_log_at_ = 0;
 };
 

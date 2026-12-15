@@ -13,6 +13,7 @@
 #include "audio/AudioCapture.h"
 #include "audio/LibMpvPlayer.h"
 #include "audio/WakeWordEngine.h"
+#include "entities/DiagnosticSensor.h"
 #include "entities/EventEntity.h"
 #include "entities/MediaPlayerEntity.h"
 #include "entities/NetworkSwitchEntity.h"
@@ -46,6 +47,11 @@ void Application::OnPeriodicTick() {
         audio_capture->AcknowledgeInterruption();
     }
     satellite->OnLoopTick();
+    const auto now = std::chrono::steady_clock::now();
+    if (state.broadcast && now >= next_diagnostics) {
+        next_diagnostics = now + std::chrono::seconds(1);
+        for (auto* sensor : diagnostics) sensor->Poll(state.broadcast);
+    }
     server->PollTimeSync();
     mic_mute_gpio->Poll();
     sound_watcher->Poll();

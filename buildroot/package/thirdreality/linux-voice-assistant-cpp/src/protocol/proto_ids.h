@@ -23,6 +23,8 @@ inline constexpr std::uint32_t kIdListEntitiesDoneResponse              = 19;
 inline constexpr std::uint32_t kIdSubscribeStatesRequest                = 20;
 inline constexpr std::uint32_t kIdSubscribeHomeAssistantStatesRequest   = 38;
 
+inline constexpr std::uint32_t kIdListEntitiesSensorResponse            = 16;
+inline constexpr std::uint32_t kIdSensorStateResponse                   = 25;
 inline constexpr std::uint32_t kIdListEntitiesSwitchResponse            = 17;
 inline constexpr std::uint32_t kIdSwitchStateResponse                   = 26;
 inline constexpr std::uint32_t kIdSwitchCommandRequest                  = 33;

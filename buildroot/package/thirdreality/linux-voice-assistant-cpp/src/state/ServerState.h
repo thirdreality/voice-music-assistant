@@ -34,6 +34,26 @@ class ServerState {
     std::string version;         // our project version
     std::string esphome_version; // pinned to api.proto's contract
 
+    // API loop only. Store aggregate levels, never PCM or transcripts.
+    struct VoiceDiagnostics {
+        std::optional<float> gain;
+        std::optional<float> enhanced_peak_pct;
+        std::optional<float> raw_peak_pct;
+        std::optional<float> first_packet_ms;
+        std::optional<float> transcription_ms;
+        std::uint64_t checks_accepted = 0;
+        std::uint64_t checks_rejected = 0;
+        std::uint64_t check_errors = 0;
+
+        void ClearTurn() {
+            gain.reset();
+            enhanced_peak_pct.reset();
+            raw_peak_pct.reset();
+            first_packet_ms.reset();
+            transcription_ms.reset();
+        }
+    } voice_diagnostics;
+
     Preferences preferences;
     std::filesystem::path preferences_path;
     std::filesystem::path wakeword_dir;

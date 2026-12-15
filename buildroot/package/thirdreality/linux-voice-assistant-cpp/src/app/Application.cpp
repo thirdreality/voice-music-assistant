@@ -150,6 +150,7 @@ void Application::Shutdown() {
     if (media_player_entity) media_player_entity->SetVoiceActions({});
     satellite.reset();
     // Entity destruction cancels OTA checks and detaches player state callbacks.
+    diagnostics.clear();
     state.entities.clear();
     media_player_entity = nullptr;
     mute_switch_entity = nullptr;

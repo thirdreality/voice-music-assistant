@@ -1,7 +1,9 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <memory>
+#include <vector>
 
 #include "app/CliOptions.h"
 #include "protocol/MdnsPublisher.h"
@@ -34,6 +36,7 @@ class SupervisorHttpServer;
 class ControlListener;
 }  // namespace lva::tr
 namespace lva::entities {
+class DiagnosticSensor;
 class MediaPlayerEntity;
 class MuteSwitchEntity;
 class SelectEntity;
@@ -111,6 +114,8 @@ class Application {
     lva::entities::MediaPlayerEntity* media_player_entity = nullptr;
     lva::entities::MuteSwitchEntity* mute_switch_entity = nullptr;
     lva::entities::SelectEntity* backend_select_ptr = nullptr;
+    std::vector<lva::entities::DiagnosticSensor*> diagnostics;
+    std::chrono::steady_clock::time_point next_diagnostics{};
     lva::entities::UpdateEntity* update_entity_ptr = nullptr;
     lva::entities::NetworkSwitchEntity* network_switch_ptr = nullptr;
     lva::entities::EventEntity* home_button_entity = nullptr;

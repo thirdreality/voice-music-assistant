@@ -171,6 +171,9 @@ void TestTranscriptionWait() {
     s.voice.OnLoopTick();
     const auto delivered = s.pcm_bytes;
     Check(delivered > 0, "missing audio before VAD end");
+    const auto& metrics = s.state.voice_diagnostics;
+    Check(metrics.enhanced_peak_pct == 0 && !metrics.raw_peak_pct &&
+          !metrics.transcription_ms, "mono silence must differ from missing data");
     s.Event(VOICE_ASSISTANT_STT_VAD_END);
     s.Event(VOICE_ASSISTANT_STT_VAD_END);
     s.input.Write(pcm, 1600);
@@ -181,6 +184,7 @@ void TestTranscriptionWait() {
     s.Event(VOICE_ASSISTANT_RUN_END);
     s.voice.OnLoopTick();
     Check(s.starts == 1 && s.voice.IsIdle(), "transcription left turn active");
+    Check(metrics.transcription_ms.has_value(), "missing VAD to transcription time");
 }
 
 void TestLateEvents(bool cancelled_before_start) {
@@ -408,7 +412,8 @@ void TestSingleWakeContinuation() {
         HaReply(s, tts);
         if (tts) s.foreground.Finish();
         s.voice.OnLoopTick();
-        Check(s.last_start.audio_settings().volume_multiplier() == 1.25f, "continuation did not refresh multiplier");
+        Check(s.last_start.audio_settings().volume_multiplier() == 1.25f &&
+              s.state.voice_diagnostics.gain == 1.25f, "continuation did not refresh multiplier");
         Check(s.starts == before + 1 && s.last_start.wake_word_phrase().empty() &&
               s.last_start.wake_word_id().empty() && !s.last_start.wake_word_audio_bytes() &&
               !s.last_start.wake_word_audio_bytes2(), "continuation repeated a real wake");

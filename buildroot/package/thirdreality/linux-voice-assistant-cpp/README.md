@@ -88,6 +88,24 @@ An immediate follow-up often has no buffered speech. During speaker playback
 all modes use 1.0. The factor stays fixed throughout a request, so a louder
 command can still clip. Start with **Standard** and change one control at a time.
 
+Optional diagnostic sensors are disabled by default in HA. Enable them on
+the device's entity page. Peak readings show the largest absolute PCM sample
+queued per channel as a percentage of full scale, before HA applies the gain.
+A missing channel has no reading. The device cannot tell which channel HA used.
+
+| Sensors | Measurement |
+|---|---|
+| HA Applied Gain, HA Enhanced Audio Peak, HA Raw Audio Peak | Values for the latest HA listening turn |
+| Wake to First Audio | Time from local detection to queuing the first audio packet |
+| End of Speech to Transcript | Time between HA VAD end and STT end events, when available |
+| HA Wake Checks Accepted / Rejected, HA Wake Check Errors | Verification outcomes, including errors and timeouts |
+| Mic Upload Ring Dropped Frames | Audio frames lost to a full upload buffer since capture started |
+| Sendspin Disconnects, Sendspin Output Stalls | Lost sessions and periods of repeated output timeouts |
+
+The counters are local to the running service. Muting the microphone or
+disconnecting HA clears the per-turn readings. No recording is saved by
+these sensors.
+
 ### Background internet access
 
 **Allow Background Internet Access** defaults to **on** and is saved in

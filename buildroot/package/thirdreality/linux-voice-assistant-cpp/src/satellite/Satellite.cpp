@@ -487,6 +487,8 @@ void Satellite::OpenStreamToHa(const std::string& wake_word_phrase, const Pendin
     LVA_LOGD(kTag, "HA start requested %.1f ms after wake detection",
              std::chrono::duration<double, std::milli>(
                  std::chrono::steady_clock::now() - wake_detected_at_).count());
+    state_.voice_diagnostics.ClearTurn();
+    state_.voice_diagnostics.gain = gain;
     ArmHaWatchdog(kHaStartTimeout);
     ha_run_started_ = false;
     ha_user_speaking_ = false;
@@ -555,10 +557,24 @@ void Satellite::PumpAudioToHa() {
                                got * sizeof(std::int16_t));
         }
         if (state_.broadcast(lva::proto::kIdVoiceAssistantAudio, audio_msg)) {
+            auto& metrics = state_.voice_diagnostics;
+            // Measure only successfully queued input, before HA's multiplier.
+            int enhanced_peak = 0, raw_peak = 0;
+            for (std::size_t j = 0; j < got; j += channels) {
+                enhanced_peak = std::max(enhanced_peak, std::abs(int(chunk[j])));
+                if (channels == 2) raw_peak = std::max(raw_peak, std::abs(int(chunk[j + 1])));
+            }
+            const auto update_peak = [](std::optional<float>& reading, int peak) {
+                reading = std::max(reading.value_or(0.f), 100.f * peak / 32768.f);
+            };
+            update_peak(metrics.enhanced_peak_pct, enhanced_peak);
+            if (channels == 2) update_peak(metrics.raw_peak_pct, raw_peak);
             ha_audio_delivered_ = true;
             ha_last_audio_at_ = std::chrono::steady_clock::now();
             if (first_audio_pending_) {
                 first_audio_pending_ = false;
+                metrics.first_packet_ms = std::chrono::duration<float, std::milli>(
+                    ha_last_audio_at_ - wake_detected_at_).count();
                 LVA_LOGD(kTag, "first HA audio sent %.1f ms after wake detection",
                          std::chrono::duration<double, std::milli>(
                              ha_last_audio_at_ - wake_detected_at_).count());
@@ -635,6 +651,8 @@ void Satellite::BeginListening() {
         ResetHaPipeline("HA continued-listening request not delivered");
         return;
     }
+    state_.voice_diagnostics.ClearTurn();
+    state_.voice_diagnostics.gain = gain;
     ArmHaWatchdog(kHaStartTimeout);
     ha_run_started_ = false;
     ha_user_speaking_ = false;
@@ -1032,10 +1050,13 @@ void Satellite::OnVoiceEvent(
     }
     if (wake_verification_deadline_ != std::chrono::steady_clock::time_point{}) {
         if (event_type == ::VOICE_ASSISTANT_WAKE_WORD_END) {
+            ++state_.voice_diagnostics.checks_accepted;
             EndCheckedWake("", true);
             return;
         }
         if (event_type == ::VOICE_ASSISTANT_WAKE_WORD_REJECTED || event_type == kEvtError) {
+            if (event_type == kEvtError) ++state_.voice_diagnostics.check_errors;
+            else ++state_.voice_diagnostics.checks_rejected;
             EndCheckedWake(event_type == kEvtError ? "HA error during wake word verification"
                                                     : "wake word rejected by HA",
                            false, false);
@@ -1126,6 +1147,8 @@ void Satellite::OnVoiceEvent(
             if (ha_stt_end_at_ == std::chrono::steady_clock::time_point{}) {
                 ha_stt_end_at_ = std::chrono::steady_clock::now();
                 if (ha_vad_end_at_ != std::chrono::steady_clock::time_point{}) {
+                    state_.voice_diagnostics.transcription_ms =
+                        std::chrono::duration<float, std::milli>(ha_stt_end_at_ - ha_vad_end_at_).count();
                     LVA_LOGD(kTag, "VAD_END -> STT_END: %.1f ms",
                              std::chrono::duration<double, std::milli>(
                                  ha_stt_end_at_ - ha_vad_end_at_).count());
@@ -1330,6 +1353,7 @@ void Satellite::CheckHaWatchdog() {
     const auto now = std::chrono::steady_clock::now();
     if (wake_verification_deadline_ != std::chrono::steady_clock::time_point{} &&
         now >= wake_verification_deadline_) {
+        ++state_.voice_diagnostics.check_errors;
         EndCheckedWake("HA wake word verification timed out", false);
         return;
     }
@@ -1375,6 +1399,7 @@ void Satellite::ResetHaPipeline(const char* reason, bool notify_ha) {
 }
 
 void Satellite::OnVoiceUnsubscribed() {
+    state_.voice_diagnostics.ClearTurn();
     // Core briefly unsubscribes to update wake-audio flags on a live socket.
     // Release input, remote actions and queued configuration right away; a
     // foreground playback retains its own completion destination.
@@ -1415,6 +1440,7 @@ void Satellite::OnVoiceUnsubscribed() {
 }
 
 void Satellite::OnDisconnected() {
+    state_.voice_diagnostics.ClearTurn();
     question_answer_at_ = {};
     speech_receipt_ = {};
     declining_question_ = false;
@@ -1450,6 +1476,7 @@ void Satellite::OnDisconnected() {
 }
 
 void Satellite::CancelMicrophoneInput() {
+    state_.voice_diagnostics.ClearTurn();
     const bool was_streaming = is_streaming_audio_.load(std::memory_order_relaxed);
     const bool was_waking = wake_sound_pending_.exchange(false, std::memory_order_acq_rel);
     const bool was_settling = continue_listen_at_ns_.exchange(0, std::memory_order_acq_rel) != 0;

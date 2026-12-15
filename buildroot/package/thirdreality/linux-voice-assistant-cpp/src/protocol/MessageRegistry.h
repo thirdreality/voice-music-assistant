@@ -22,6 +22,8 @@ class ListEntitiesRequest;
 class ListEntitiesDoneResponse;
 class SubscribeStatesRequest;
 class SubscribeHomeAssistantStatesRequest;
+class ListEntitiesSensorResponse;
+class SensorStateResponse;
 class ListEntitiesSwitchResponse;
 class SwitchStateResponse;
 class SwitchCommandRequest;
@@ -86,6 +88,8 @@ LVA_DECLARE_MESSAGE_ID(::SubscribeStatesRequest,                kIdSubscribeStat
 LVA_DECLARE_MESSAGE_ID(::SubscribeHomeAssistantStatesRequest,
                        kIdSubscribeHomeAssistantStatesRequest)
 
+LVA_DECLARE_MESSAGE_ID(::ListEntitiesSensorResponse, kIdListEntitiesSensorResponse)
+LVA_DECLARE_MESSAGE_ID(::SensorStateResponse,        kIdSensorStateResponse)
 LVA_DECLARE_MESSAGE_ID(::ListEntitiesSwitchResponse, kIdListEntitiesSwitchResponse)
 LVA_DECLARE_MESSAGE_ID(::SwitchStateResponse,        kIdSwitchStateResponse)
 LVA_DECLARE_MESSAGE_ID(::SwitchCommandRequest,       kIdSwitchCommandRequest)
