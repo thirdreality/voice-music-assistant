@@ -3,6 +3,7 @@
 BT_PIDFILE="/var/run/thirdreality/bluetooth.pid"
 LED_PIDFILE="/var/run/thirdreality/btgatt_led.pid"
 GATT_PIDFILE="/var/run/thirdreality/btgatt_server.pid"
+CHANGE_PENDING="/var/run/thirdreality/btgatt_change_pending"
 
 mkdir -p /var/run/thirdreality/
 
@@ -27,13 +28,22 @@ check_hci0()
 }
 
 led_loop() {
+    local policy=/usr/share/thirdreality/script/network-policy.sh
+    [ ! -r "$policy" ] || . "$policy"
     while pidof btgatt-server > /dev/null; do
+        # DHCP may finish after S99 starts BLE. Leave GATT alive for its
+        # reply, but let the current finite yellow animation finish.
+        # On a button-initiated change the old network may still be ready.
+        if [ ! -f "$CHANGE_PENDING" ] && command -v wifi_local_ready >/dev/null && wifi_local_ready; then
+            break
+        fi
         dbus-send --system --type=signal /com/3r/EventBus \
             com._3reality.EventBus.LedShow boolean:false \
             array:string:'/usr/share/thirdreality/animation/ntf_incoming.animation'
 
         sleep 3
     done
+    rm -f "$LED_PIDFILE"
 }
 
 service_down()
@@ -42,7 +52,7 @@ service_down()
     rm -f "$GATT_PIDFILE"
 
     start-stop-daemon -K -q -p "$LED_PIDFILE" 2>/dev/null
-    rm -f "$LED_PIDFILE"
+    rm -f "$LED_PIDFILE" "$CHANGE_PENDING"
 
     hciconfig hci0 down 2>/dev/null
 }
@@ -56,6 +66,11 @@ service_up()
 	hcitool -i hci0 cmd 0x08 0x000A 01
 	sleep 1
 
+    if [ "$1" = change ]; then
+        touch "$CHANGE_PENDING"
+    else
+        rm -f "$CHANGE_PENDING"
+    fi
     start-stop-daemon -S -q \
         -p "$GATT_PIDFILE" -m -b \
         -x /usr/bin/btgatt-server
@@ -67,10 +82,9 @@ service_up()
         else
             rm -f "$LED_PIDFILE"
         fi
-	else
-		led_loop &
-		echo $! > "$LED_PIDFILE"
     fi
+    led_loop &
+    echo $! > "$LED_PIDFILE"
 }
 
 Blue_start()
@@ -114,7 +128,7 @@ case "$1" in
 		Blue_stop
 		sleep 1
 		Blue_start
-		service_up
+		service_up change
 		paplay /usr/share/thirdreality/audio/change_wifi.wav &
 		;;
 	*)

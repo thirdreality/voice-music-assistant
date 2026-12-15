@@ -330,6 +330,8 @@ wifi_connect_success()
     echo "Connection successful - SSID: $ssid, IP: $ip"
 
     update_network_info "connected" "$ssid" "$ip"
+    # Stop the change-network prompt without interrupting the BLE response.
+    rm -f /var/run/thirdreality/btgatt_change_pending
 
     clean_config
     sync
