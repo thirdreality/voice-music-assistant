@@ -78,8 +78,8 @@ and refresh it hourly; an NTP-synchronized clock takes priority.
 
 Explicit firmware checks/installs, speech-model downloads and requested
 media playback may still access the internet. If an automatic speech-model
-download is blocked or cancelled, speech processing falls back to HA;
-select **3R Speaker** again to retry. Re-enabling the switch does not resume it.
+download is blocked or cancelled, local speech remains unavailable until the model is installed.
+Select **3R Speaker** again to retry. Re-enabling the switch does not resume it.
 
 This controls application requests over IPv4/IPv6, not firewall rules.
 DHCP servers and services configured in HA remain under administrator control.
@@ -187,8 +187,7 @@ All options:
                            the mic for a continued conversation (default: 0.5)
 --voice-backend <b>        ha|local (default: ha). ha = stream audio to the HA
                            Assist pipeline; local = on-device STT + TTS.
-                           Default only; the HA select overrides it. local
-                           uses ha until the STT model is downloaded.
+                           Default only. The Speech Processing select overrides it.
 --stt-model <path>         whisper.cpp ggml model (default: downloaded to
                            /data/models/stt/ggml-tiny.en-q5_1.bin; a custom
                            path is used as is, never downloaded)
@@ -289,13 +288,18 @@ ESPHome's sendspin hub + media_source + speaker_source design.
 
 ## Local voice backend
 
-The **Speech Processing** select offers three choices. `Home Assistant` sends
-voice to HA. `3R Speaker` processes speech locally. With
-`3R Speaker (send HA question answers to HA)`, ordinary wakes still use local
-speech, and the first spoken answer to an HA-initiated question is sent to
-the requesting HA Assist pipeline. The selection is saved as `voice_backend`
-in `/data/conf/sound.json`.
-`--voice-backend` only sets the default.
+**Speech Processing** offers two choices.
+
+- **Home Assistant** (default) sends ordinary voice commands and spoken
+  answers to HA-initiated questions to the HA Assist pipeline.
+- **3R Speaker** performs speech recognition and synthesis locally. HA
+  handles intents from text. This mode does not send microphone audio to HA
+  or accept HA-initiated spoken answers.
+
+The selection is saved as `voice_backend` in `/data/conf/sound.json` and
+overrides `--voice-backend ha|local`. Upgrading from the former hybrid
+mode selects **Home Assistant**, including for ordinary voice commands.
+Select **3R Speaker** to keep microphone audio on the device.
 
 - The TTS voice (`amy`, 2.8 MB) and the espeak-ng phonemizer data ship
   in `/usr/share/thirdreality/tts`; see `models/README.md`. The STT

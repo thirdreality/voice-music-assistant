@@ -177,7 +177,6 @@ void Application::RegisterEntities() {
     // Set when HA picks another voice backend; main loop restarts LVA.
     const auto backend_label = [this]() -> std::string {
         const auto backend = state.preferences.voice_backend.value_or(cli.voice_backend);
-        if (backend == kLocalQuestionsBackend) return kVoiceBackendLocalQuestions;
         return backend == "local" ? kVoiceBackendLocal : kVoiceBackendHa;
     };
     auto backend_select = std::make_unique<lva::entities::SelectEntity>(
@@ -186,7 +185,7 @@ void Application::RegisterEntities() {
             .object_id = "speech_processing",
             .display_name = "Speech Processing",
             .icon = "mdi:account-voice",
-            .options = {kVoiceBackendHa, kVoiceBackendLocal, kVoiceBackendLocalQuestions},
+            .options = {kVoiceBackendHa, kVoiceBackendLocal},
             .getter = backend_label,
             .setter =
                 [this](const std::string& label) {
@@ -195,13 +194,11 @@ void Application::RegisterEntities() {
                         backend = "ha";
                     else if (label == kVoiceBackendLocal)
                         backend = "local";
-                    else if (label == kVoiceBackendLocalQuestions)
-                        backend = kLocalQuestionsBackend;
                     else {
                         LVA_LOGW(kTag, "speech_processing: unknown label '%s'", label.c_str());
                         return;
                     }
-                    const bool policy_changed = state.AllowsHaQuestionAudio() != (backend != "local");
+                    const bool policy_changed = state.RequestedVoiceBackend() != backend;
                     state.PersistVoiceBackend(backend);
                     reported_stt_unavailable = false;
                     const bool want_local = IsLocalBackend(backend);

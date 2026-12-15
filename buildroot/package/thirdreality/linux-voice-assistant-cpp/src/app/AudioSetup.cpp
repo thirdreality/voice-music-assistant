@@ -149,7 +149,7 @@ bool Application::SetupAudio() {
 
     // Missing noise settings need saving even if their default value is unchanged.
     const bool mic_noise_default_applied = state.preferences.mic_noise_default_applied();
-    prefs_dirty = preferences_corrupt || mic_noise_default_applied;
+    prefs_dirty = preferences_corrupt || mic_noise_default_applied || state.preferences.voice_backend_migrated();
     if (mic_noise_default_applied) {
         LVA_LOGI(kTag, "applied default mic noise level: %d",
                  state.preferences.mic_noise_suppression);

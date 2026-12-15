@@ -43,13 +43,10 @@ void PrintUsage(const char* argv0) {
         "                           Seconds to wait after TTS finishes before\n"
         "                           opening the mic for a continued\n"
         "                           conversation (default: 0.5)\n"
-        "  --voice-backend <b>      ha|local|local_ha_questions. ha streams to HA\n"
-        "                           Assist pipeline (STT/TTS in HA); local =\n"
-        "                           on-device STT + TTS, HA only resolves\n"
-        "                           the intent. Default for the HA \"Voice\n"
-        "                           Processing\" select, which overrides it.\n"
-        "                           (default: ha; local uses ha until the\n"
-        "                           STT model is downloaded)\n"
+        "  --voice-backend <b>      ha|local. ha sends voice commands and answers\n"
+        "                           to HA Assist (default). local runs STT and TTS\n"
+        "                           on-device and sends text for intent handling.\n"
+        "                           Speech Processing overrides this default.\n"
         "  --stt-model <path>       whisper.cpp ggml model for local STT\n"
         "                           (default: downloaded to /data/models/stt/\n"
         "                           ggml-tiny.en-q5_1.bin; a custom path is\n"
@@ -190,6 +187,8 @@ bool ParseCli(int argc, char** argv, CliOptions& out) {
             }
             case 'V':
                 out.voice_backend = optarg;
+                // Accept existing launch scripts without exposing a third mode.
+                if (out.voice_backend == "local_ha_questions") out.voice_backend = "ha";
                 if (!IsLocalBackend(out.voice_backend) && out.voice_backend != "ha") {
                     std::fprintf(stderr, "Invalid --voice-backend: %s\n", optarg);
                     return false;

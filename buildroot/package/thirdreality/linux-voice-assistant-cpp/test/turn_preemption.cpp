@@ -212,7 +212,7 @@ void TestLateEvents(bool cancelled_before_start) {
     Check(s.voice.IsIdle() && s.completions == 2, "new run failed to complete once");
 }
 
-void TestQuestion(bool local, bool allowed, bool muted) {
+void TestQuestion(bool local, bool muted) {
     Speaker s;
     satellite::LocalStt stt(std::make_unique<Recognizer>(), s.wake_input, {});
     if (local) {
@@ -222,7 +222,7 @@ void TestQuestion(bool local, bool allowed, bool muted) {
         cfg.stt = &stt;
         s.voice.EnableLocalVoice(cfg);
     }
-    s.state.preferences.voice_backend = local ? (allowed ? "local_ha_questions" : "local") : "ha";
+    s.state.preferences.voice_backend = local ? "local" : "ha";
     s.state.mic_muted = muted;
     s.Announce("question", true);
     Check(s.foreground.current == "question", "question prompt did not play");
@@ -233,7 +233,7 @@ void TestQuestion(bool local, bool allowed, bool muted) {
     std::int16_t sample = 1200;
     s.input.Write(&sample, 1);
     s.voice.OnLoopTick();
-    const bool supported = allowed && !muted;
+    const bool supported = !local && !muted;
     Check((s.pcm_bytes > 0) == supported, "microphone routed to wrong processor");
     Check(s.stops == !supported, "no no-answer abort or unexpected abort");
     if (supported) {
@@ -320,9 +320,9 @@ void TestVoiceUnsubscribe() {
     Check(s.music.current == "music", "unsubscribe stopped music");
 }
 
-void TestMissingModel(bool allow_question) {
+void TestMissingModel() {
     Speaker s;
-    s.state.preferences.voice_backend = allow_question ? "local_ha_questions" : "local";
+    s.state.preferences.voice_backend = "local";
     s.Wake();
     std::int16_t sample = 1000;
     s.input.Write(&sample, 1);
@@ -335,7 +335,7 @@ void TestMissingModel(bool allow_question) {
     s.Event(VOICE_ASSISTANT_RUN_START);
     s.input.Write(&sample, 1);
     s.voice.OnLoopTick();
-    Check((s.pcm_bytes > 0) == allow_question, "missing model bypassed question policy");
+    Check(s.pcm_bytes == 0, "missing model bypassed question policy");
     s.Event(VOICE_ASSISTANT_RUN_END);
     Check(s.voice.IsIdle(), "missing-model question stuck");
 }
@@ -354,9 +354,9 @@ void MuteDuringHaAnswer(bool after_start) {
           "muted answer never closed its HA run");
 }
 
-void RevokeOptInBeforeListening() {
+void SwitchToLocalBeforeListening() {
     Speaker s;
-    s.state.preferences.voice_backend = "local_ha_questions";
+    s.state.preferences.voice_backend = "ha";
     s.Announce("question", true);
     s.foreground.Finish();
     s.state.preferences.voice_backend = "local";
@@ -364,7 +364,7 @@ void RevokeOptInBeforeListening() {
     s.Event(VOICE_ASSISTANT_RUN_START);
     s.Event(VOICE_ASSISTANT_RUN_END);
     Check(s.starts == 1 && s.stops == 1 && s.pcm_bytes == 0 && s.voice.IsIdle(),
-          "revoked opt-in should finish the pending question without PCM");
+          "switch to local should finish the pending question without PCM");
 }
 
 void MuteDuringSettle() {
@@ -474,14 +474,12 @@ int main() {
     TestQuestionOwnerDuringSettle(true, false);
     TestQuestionOwnerDuringSettle(true, true);
     TestQuestionOwnerDuringSettle(false, false);
-    TestQuestion(false, true, false);
-    TestQuestion(true, true, false);
-    TestQuestion(true, false, false);
-    TestQuestion(true, true, true);
-    TestQuestion(false, true, true);
-    TestMissingModel(false);
-    TestMissingModel(true);
-    RevokeOptInBeforeListening();
+    for (bool local : {false, true}) {
+        TestQuestion(local, false);
+        TestQuestion(local, true);
+    }
+    TestMissingModel();
+    SwitchToLocalBeforeListening();
     MuteDuringSettle();
     MuteDuringHaAnswer(false);
     MuteDuringHaAnswer(true);

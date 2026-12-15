@@ -220,11 +220,6 @@ void PopulateFromJson(Preferences& out,
     out.continue_conversation_delay =
         load_optional_double("continue_conversation_delay");
 
-    if (auto it = obj.find("voice_backend");
-        it != obj.end() && it->is_string()) {
-        const auto v = it->get<std::string>();
-        if (v == "ha" || v == "local" || v == "local_ha_questions") out.voice_backend = v;
-    }
     if (auto it = obj.find("media_muted"); it != obj.end() && it->is_boolean()) {
         out.media_muted = it->get<bool>();
     }
@@ -365,6 +360,12 @@ Preferences Preferences::LoadFromFile(const std::filesystem::path& storage_path,
 
     Preferences p;
     PopulateFromJson(p, obj, storage_path);
+    if (auto it = obj.find("voice_backend"); it != obj.end() && it->is_string()) {
+        const auto v = it->get<std::string>();
+        p.voice_backend_migrated_ = v == "local_ha_questions";
+        if (p.voice_backend_migrated_) p.voice_backend = "ha";
+        else if (v == "ha" || v == "local") p.voice_backend = v;
+    }
     const auto mic_noise = obj.find("mic_noise_suppression");
     p.mic_noise_default_applied_ = mic_noise == obj.end() || mic_noise->is_null();
     p.raw_data_text_ = std::move(text);

@@ -50,8 +50,7 @@ class ServerState {
         return preferences.voice_backend ? *preferences.voice_backend : default_voice_backend;
     }
     bool AllowsHaQuestionAudio() const noexcept {
-        const auto& mode = RequestedVoiceBackend();
-        return mode == "ha" || mode == "local_ha_questions";
+        return RequestedVoiceBackend() == "ha";
     }
 
     // Runtime side effects are supplied by the application, never discovered

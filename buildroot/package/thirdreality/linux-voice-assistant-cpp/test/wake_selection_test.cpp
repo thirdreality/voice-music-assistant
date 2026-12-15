@@ -62,6 +62,21 @@ static void TestPlaybackPriority(audio::WakeWordEngine& primary, audio::WakeWord
     check(.88, .76);
 }
 
+static void TestVoiceBackendMigration(const std::filesystem::path& path) {
+    for (bool concurrent_edit : {false, true}) {
+        std::ofstream(path) << R"({"voice_backend":"local_ha_questions","mic_noise_suppression":2})";
+        auto prefs = state::Preferences::LoadFromFile(path);
+        Check(prefs.voice_backend_migrated() && prefs.voice_backend == "ha", "hybrid migration");
+        state::PreferencesWriter writer;
+        Check(writer.Start(path, prefs), "start backend migration");
+        if (concurrent_edit) std::ofstream(path) << R"({"voice_backend":"local"})";
+        Check(writer.Queue(prefs, true) && writer.Stop(), "flush backend migration");
+        const auto saved = state::Preferences::LoadFromFile(path);
+        Check(!saved.voice_backend_migrated() && saved.voice_backend == (concurrent_edit ? "local" : "ha"),
+              "backend migration lost or overwrote a newer choice");
+    }
+}
+
 static void TestStartupMerge(const std::filesystem::path& path) {
     std::ofstream(path) << R"({"mic_mute":1,"speech_boost_db":6})";
     auto prefs = state::Preferences::LoadFromFile(path);
@@ -102,6 +117,7 @@ static void TestStartupMerge(const std::filesystem::path& path) {
 
 int main(int argc, char** argv) {
     Check(argc == 3, "supply the packaged wakeword directory and a temporary preference path");
+    TestVoiceBackendMigration(argv[2]);
     TestStartupMerge(argv[2]);
     const std::filesystem::path models = argv[1];
     const auto dir = models / "microwakeword";

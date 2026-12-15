@@ -57,7 +57,7 @@ class Preferences {
     // WebRTC noise suppression, 0 = off, 1..4 = suppression strength.
     int mic_noise_suppression = 2;
 
-    // "ha", "local" or "local_ha_questions"; nullopt = CLI default.
+    // "ha" or "local"; nullopt = CLI default.
     std::optional<std::string> voice_backend;
 
     // Local TTS speed in words per minute; nullopt = built-in default.
@@ -72,6 +72,7 @@ class Preferences {
 
     Format format() const noexcept { return format_; }
     bool mic_noise_default_applied() const noexcept { return mic_noise_default_applied_; }
+    bool voice_backend_migrated() const noexcept { return voice_backend_migrated_; }
     bool is_mic_muted() const noexcept { return mic_mute.value_or(format_ == Format::kSound ? 0 : 1) == 0; }
     void set_mic_muted(bool muted) noexcept { mic_mute = muted ? 0 : 1; }
 
@@ -97,6 +98,7 @@ class Preferences {
     Format format_ = Format::kPreferences;
     // Load metadata only; not persisted or included in ChangedFields().
     bool mic_noise_default_applied_ = true;
+    bool voice_backend_migrated_ = false;
     std::string raw_data_text_;
 };
 

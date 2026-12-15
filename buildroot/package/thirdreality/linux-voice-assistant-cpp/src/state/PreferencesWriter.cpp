@@ -64,6 +64,7 @@ bool PreferencesWriter::Queue(const Preferences& snapshot, bool startup) {
     // Model loading can take long enough for the hardware switches to change.
     // Only merge fields initialized here, never an entire stale boot snapshot.
     auto keys = snapshot.ChangedFields(latest_);
+    if (startup && snapshot.voice_backend_migrated()) keys.insert("voice_backend");
     if (startup && snapshot.mic_noise_default_applied()) keys.insert("mic_noise_suppression");
     // Keep the full snapshot/diff baseline current even when only metadata or
     // other non-diff fields changed. Recovery also needs this latest snapshot.

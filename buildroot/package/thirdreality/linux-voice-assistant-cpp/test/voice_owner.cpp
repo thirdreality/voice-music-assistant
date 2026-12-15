@@ -142,7 +142,6 @@ static void CheckCapabilities(const char* backend, bool questions) {
 int main() {
     CheckCapabilities("ha", true);
     CheckCapabilities("local", false);
-    CheckCapabilities("local_ha_questions", true);
     auto addr = TestAddress();
     state::ServerState state;
     proto::ApiServer api(state, {.bind_address="127.0.0.1", .port=ntohs(addr.sin_port)});

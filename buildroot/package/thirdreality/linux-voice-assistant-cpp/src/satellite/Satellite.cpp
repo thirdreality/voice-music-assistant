@@ -508,9 +508,7 @@ void Satellite::EndCheckedWake(const char* reason, bool accepted, bool notify_ha
 }
 
 void Satellite::PumpAudioToHa() {
-    const bool allowed = ha_question_answer_ ? state_.AllowsHaQuestionAudio()
-                                             : state_.RequestedVoiceBackend() == "ha";
-    if (!allowed) {
+    if (state_.RequestedVoiceBackend() != "ha") {
         if (is_streaming_audio_) CancelMicrophoneInput();
         mic_ring_.KeepLatest(0);
         return;
