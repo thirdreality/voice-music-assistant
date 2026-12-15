@@ -83,10 +83,13 @@ static void TestStartupMerge(const std::filesystem::path& path) {
     state::PreferencesWriter writer;
     Check(writer.Start(path, prefs), "start settings writer");
     // Hardware switches and the HA client may save while models are loading.
-    std::ofstream(path) << R"({"mic_mute":0,"speech_boost_db":3,"media_muted":true})";
+    std::ofstream(path) << R"({"mic_mute":0,"speech_boost_db":3,"media_muted":true,"wake_word_1_sensitivity":0.72})";
+    prefs.wake_word_1_sensitivity = .85;
     prefs.stop_word_sensitivity = .7;
     Check(writer.Queue(prefs, true) && writer.Stop(), "flush startup settings");
     auto saved = state::Preferences::LoadFromFile(path);
+    Check(saved.wake_sensitivity_profile == "Custom" && saved.wake_word_1_sensitivity == .72,
+          "startup preset replaced manual sensitivity");
     Check(saved.is_mic_muted() && saved.media_muted && saved.speech_boost_db == 3,
           "startup overwrote external edits");
     Check(!saved.mic_noise_default_applied() && saved.stop_word_sensitivity == .7,
@@ -135,6 +138,50 @@ int main(int argc, char** argv) {
     audio::PcmRingBuffer input(1024), linear(1024);
     audio::WakeWordEngine primary(input), shadow(linear);
     state::Preferences prefs = state::Preferences::ForPath(argv[2]);
+    Check(prefs.wake_sound && prefs.wake_sensitivity_profile == "Slightly sensitive", "fresh defaults");
+    std::ofstream(argv[2]) << R"({"wake_word_1_sensitivity":0.74,"wake_word_2_sensitivity":0.88})";
+    auto legacy = state::Preferences::LoadFromFile(argv[2]);
+    Check(legacy.wake_sensitivity_profile == "Custom" && legacy.wake_sound, "legacy migration");
+    auto install = [&](const char* id, state::Preferences& target) {
+        audio::WakeSelection set;
+        Check(audio::LoadWakeSlot(set, audio::FindWakeConfig(dir, id, "micro"), true), "profile model");
+        audio::InstallWakeSelection(std::move(set), primary, &shadow, target);
+    };
+    install("hey_mycroft", legacy);
+    Check(legacy.wake_word_1_sensitivity == .74 && legacy.wake_word_2_sensitivity == .88,
+          "legacy cutoffs overwritten");
+    const auto previous = legacy;
+    Check(!legacy.SelectWakeProfile("invalid") && legacy.SelectWakeProfile("Very sensitive"),
+          "profile validation");
+    legacy.wake_sound = false;
+    audio::ResolveWakeSensitivities(primary, legacy);
+    Check(std::abs(*legacy.wake_word_1_sensitivity - .93) < .001, "preset over legacy");
+    Check(legacy.SaveFields(argv[2], legacy.ChangedFields(previous)), "save manual backup");
+    auto manual = state::Preferences::LoadFromFile(argv[2]);
+    Check(!manual.wake_sound && manual.wake_sensitivity_profile == "Very sensitive" &&
+          manual.SelectWakeProfile("Custom") && manual.wake_word_1_sensitivity == .74 &&
+          manual.wake_word_2_sensitivity == .88, "restore manual settings after restart");
+    std::ofstream(argv[2]) << "{}";
+    const auto clean = prefs;
+    install("hey_mycroft", prefs);
+    Check(prefs.SaveFields(argv[2], prefs.ChangedFields(clean)), "save first preset");
+    prefs = state::Preferences::LoadFromFile(argv[2]);
+    Check(prefs.wake_sensitivity_profile == "Slightly sensitive", "restart lost preset");
+    auto levels = [&](const char* id, std::array<double, 3> expected) {
+        install(id, prefs);
+        for (unsigned i = 0; i < 3; ++i) {
+            prefs.SelectWakeProfile(prefs.kWakeProfiles[i]);
+            audio::ResolveWakeSensitivities(primary, prefs);
+            audio::ApplyWakeCutoffs(primary, &shadow, prefs, audio::WakeMode::kIdle);
+            Check(std::abs(primary.SnapshotModels().front()->ProbabilityCutoff() - expected[i]) < .001,
+                  "wrong profile cutoff");
+        }
+    };
+    levels("hey_mycroft", {.99, .95, .93});
+    levels("okay_nabu", {.85, .69, .56});
+    levels("hey_jarvis", {.97, .92, .83});
+    levels("alexa", {.90, .90, .90});
+    prefs = clean;
     for (bool open_first : {false, true}) {
         audio::WakeSelection set;
         const auto micro = audio::FindWakeConfig(dir, "hey_jarvis", "micro");
@@ -144,8 +191,6 @@ int main(int argc, char** argv) {
         Check(audio::LoadWakeSlot(set, micro, true) && set.ids.size() == 2, "deduplication");
         Check(!audio::LoadWakeSlot(set, audio::FindWakeConfig(dir,"okay_nabu"), true), "slot limit");
         const auto ids = set.ids;
-        prefs.wake_word_1_sensitivity.reset();
-        prefs.wake_word_2_sensitivity.reset();
         audio::InstallWakeSelection(std::move(set), primary, &shadow, prefs);
         Check(prefs.active_wake_words.front() == ids.front(), "slot order");
         Check(std::abs(*(open_first ? prefs.wake_word_2_sensitivity : prefs.wake_word_1_sensitivity) - .97) < .001,

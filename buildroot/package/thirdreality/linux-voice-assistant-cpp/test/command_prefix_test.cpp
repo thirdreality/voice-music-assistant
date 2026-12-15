@@ -32,8 +32,10 @@ public:
     void SetStateChangedCallback(StateChangedCallback) override {}
 };
 
-static void CheckHaPrefix(bool verify, bool play_music, int override_ms = -1, int setting_ms = -1) {
+static void CheckHaPrefix(bool verify, bool play_music, int override_ms = -1, int setting_ms = -1,
+                          bool sound = true) {
     state::ServerState state;
+    state.preferences.wake_sound = sound;
     Require(state.wake_pre_roll_ms == app::CliOptions{}.wake_pre_roll_ms, "inconsistent pre-roll defaults");
     if (override_ms >= 0) state.wake_pre_roll_ms = override_ms;
     if (setting_ms >= 0) state.preferences.ha_command_pre_roll_ms = setting_ms;
@@ -84,6 +86,7 @@ static void CheckHaPrefix(bool verify, bool play_music, int override_ms = -1, in
     }
     sat.OnWakeDetected("fixture", .9f, marker * 2, verify && !play_music);
     sat.OnLoopTick();
+    Require(bool(announce.pending) == (sound && !verify), "unexpected HA wake sound");
     Require(!speech.empty(), "missing first packet while chime is pending");
     for (int i=0; i<20; ++i) sat.OnLoopTick();
     // A fast command can start 300 ms before the model reports a wake.
@@ -129,8 +132,9 @@ public:
     void Reset() override {}
 };
 
-static void CheckLocalPrefix(bool chime_ok) {
+static void CheckLocalPrefix(bool chime_ok, bool sound = true) {
     state::ServerState state;
+    state.preferences.wake_sound = sound;
     audio::PcmRingBuffer mic(32000), wake(32000), tap(32000);
     audio::WakeWordEngine engine(wake);
     Player announce, music;
@@ -144,10 +148,10 @@ static void CheckLocalPrefix(bool chime_ok) {
     sat.EnableLocalVoice({.stt=&stt});
     sat.OnWakeDetected("fixture", .9f);
     sat.OnLoopTick();
-    Require(bool(announce.pending), "no submitted chime");
+    Require(bool(announce.pending) == sound, "unexpected local wake sound");
     std::vector<std::int16_t> word(1600, 12345);
     tap.Write(word.data(), word.size());
-    std::exchange(announce.pending, {})(chime_ok);
+    if (sound) std::exchange(announce.pending, {})(chime_ok);
     for (int i=0; !captured->marker.load() && i<200; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     Require(captured->marker.load(), "prefix was discarded after chime completion");
 }
@@ -193,6 +197,9 @@ int main() {
     CheckHaPrefix(false, false, 0);
     CheckHaPrefix(false, false, 200);
     CheckHaPrefix(true, false, 0);
+    CheckHaPrefix(false, false, -1, -1, false);
+    CheckHaPrefix(true, false, -1, -1, false);
+    CheckLocalPrefix(true, false);
     CheckLocalPrefix(false);
     CheckLocalPrefix(true);
     std::cout << "PASS exact first PCM, paired channels, verification/bypass and late chime failure\n";

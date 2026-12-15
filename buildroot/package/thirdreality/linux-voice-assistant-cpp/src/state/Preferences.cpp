@@ -220,6 +220,17 @@ void PopulateFromJson(Preferences& out,
         out.ha_command_pre_roll_ms = static_cast<int>(*value);
     out.wake_word_1_sensitivity = load_optional_double("wake_word_1_sensitivity");
     out.wake_word_2_sensitivity = load_optional_double("wake_word_2_sensitivity");
+    if (auto it = obj.find("wake_sound"); it != obj.end())
+        out.wake_sound = CoerceInt(*it, 1) != 0;
+    // Old firmware persisted both manual values and model defaults with no provenance.
+    if (out.wake_word_1_sensitivity || out.wake_word_2_sensitivity)
+        out.wake_sensitivity_profile = "Custom";
+    const auto& profiles = Preferences::kWakeProfiles;
+    if (auto it = obj.find("wake_sensitivity_profile"); it != obj.end() && it->is_string() &&
+        std::find(profiles.begin(), profiles.end(), it->get<std::string>()) != profiles.end())
+        out.wake_sensitivity_profile = it->get<std::string>();
+    out.custom_wake_1 = load_optional_double("custom_wake_1");
+    out.custom_wake_2 = load_optional_double("custom_wake_2");
     out.stop_word_sensitivity   = load_optional_double("stop_word_sensitivity");
     const auto load_cutoff = [&](const char* key) -> std::optional<double> {
         const auto value = load_optional_double(key);
@@ -259,6 +270,8 @@ void ApplyToJson(const Preferences& prefs, nlohmann::json& obj) {
     }
 
     obj["media_muted"] = prefs.media_muted;
+    obj["wake_sound"] = prefs.wake_sound ? 1 : 0;
+    obj["wake_sensitivity_profile"] = prefs.wake_sensitivity_profile;
     obj["thinking_sound"] = prefs.thinking_sound ? 1 : 0;
 
     if (prefs.format() == Preferences::Format::kSound) {
@@ -291,6 +304,8 @@ void ApplyToJson(const Preferences& prefs, nlohmann::json& obj) {
             obj.erase(key);
         }
     };
+    store_optional_double("custom_wake_1", prefs.custom_wake_1);
+    store_optional_double("custom_wake_2", prefs.custom_wake_2);
     store_optional_double("wake_word_1_sensitivity", prefs.wake_word_1_sensitivity);
     store_optional_double("wake_word_2_sensitivity", prefs.wake_word_2_sensitivity);
     store_optional_double("stop_word_sensitivity",   prefs.stop_word_sensitivity);
@@ -407,6 +422,21 @@ bool Preferences::SaveFields(const std::filesystem::path& storage_path,
            Save(storage_path, &keys, recover_corrupt, startup_defaults);
 }
 
+bool Preferences::SelectWakeProfile(const std::string& profile) {
+    if (wake_sensitivity_profile == profile ||
+        std::find(kWakeProfiles.begin(), kWakeProfiles.end(), profile) == kWakeProfiles.end())
+        return false;
+    if (wake_sensitivity_profile == "Custom") {
+        custom_wake_1 = wake_word_1_sensitivity;
+        custom_wake_2 = wake_word_2_sensitivity;
+    } else if (profile == "Custom") {
+        if (custom_wake_1) wake_word_1_sensitivity = custom_wake_1;
+        if (custom_wake_2) wake_word_2_sensitivity = custom_wake_2;
+    }
+    wake_sensitivity_profile = profile;
+    return true;
+}
+
 std::set<std::string> Preferences::ChangedFields(const Preferences& previous) const {
     std::set<std::string> keys;
     const auto changed = [&keys](const char* key, const auto& value, const auto& old) {
@@ -415,6 +445,10 @@ std::set<std::string> Preferences::ChangedFields(const Preferences& previous) co
     changed("active_wake_types", active_wake_types, previous.active_wake_types);
     changed("active_wake_words", active_wake_words, previous.active_wake_words);
     changed("volume", volume, previous.volume);
+    changed("wake_sound", wake_sound, previous.wake_sound);
+    changed("custom_wake_1", custom_wake_1, previous.custom_wake_1);
+    changed("custom_wake_2", custom_wake_2, previous.custom_wake_2);
+    changed("wake_sensitivity_profile", wake_sensitivity_profile, previous.wake_sensitivity_profile);
     changed("thinking_sound", thinking_sound, previous.thinking_sound);
     changed("mic_mute", mic_mute, previous.mic_mute);
     changed("ha_audio_gain_mode", ha_audio_gain_mode, previous.ha_audio_gain_mode);
@@ -425,6 +459,9 @@ std::set<std::string> Preferences::ChangedFields(const Preferences& previous) co
     changed("mic_noise_suppression", mic_noise_suppression, previous.mic_noise_suppression);
     changed("wake_word_1_sensitivity", wake_word_1_sensitivity, previous.wake_word_1_sensitivity);
     changed("wake_word_2_sensitivity", wake_word_2_sensitivity, previous.wake_word_2_sensitivity);
+    // Persist the default profile alongside the first automatically filled slot.
+    if (keys.count("wake_word_1_sensitivity") || keys.count("wake_word_2_sensitivity"))
+        keys.emplace("wake_sensitivity_profile");
     changed("stop_word_sensitivity", stop_word_sensitivity, previous.stop_word_sensitivity);
     for (const auto& setting : kWakeCutoffs)
         changed(setting.key, this->*setting.field, previous.*setting.field);
@@ -520,9 +557,16 @@ bool Preferences::Save(const std::filesystem::path& storage_path,
         };
         const bool selection_changed = !startup_defaults.empty() &&
             (changed_on_disk("active_wake_words") || changed_on_disk("active_wake_types"));
+        // A stale boot preset must never take precedence over a manual
+        // threshold written while the detector models were loading.
+        const bool sensitivity_changed = selection_changed || (!startup_defaults.empty() &&
+            (changed_on_disk("wake_sensitivity_profile") || changed_on_disk("wake_word_1_sensitivity") ||
+             changed_on_disk("wake_word_2_sensitivity")));
         for (const auto& key : *keys) {
             if (startup_defaults.count(key)) {
                 if (selection_changed && (key == "active_wake_words" || key == "active_wake_types")) continue;
+                if (sensitivity_changed && (key == "wake_sensitivity_profile" ||
+                    key == "wake_word_1_sensitivity" || key == "wake_word_2_sensitivity")) continue;
                 if (changed_on_disk(key)) continue;
             }
             if (updated.contains(key)) obj[key] = updated[key];

@@ -28,6 +28,7 @@ bool ValidWakeId(const std::string& id);
 std::filesystem::path FindWakeConfig(const std::filesystem::path& preferred,
                                      const std::string& id, const std::string& type = {});
 bool LoadWakeSlot(WakeSelection& selection, const std::filesystem::path& path, bool shadow);
+void ResolveWakeSensitivities(WakeWordEngine& primary, state::Preferences& prefs);
 void InstallWakeSelection(WakeSelection selection, WakeWordEngine& primary, WakeWordEngine* shadow,
                           state::Preferences& prefs);
 enum class WakeMode { kIdle, kPlayback, kAnnouncement, kVerified };

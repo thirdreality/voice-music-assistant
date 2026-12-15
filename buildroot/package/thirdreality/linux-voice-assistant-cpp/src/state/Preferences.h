@@ -27,6 +27,14 @@ class Preferences {
 
     // 0 = disabled, 1 = enabled. Anything outside is treated as 0.
     int thinking_sound = 0;
+    bool wake_sound = true;
+
+    inline static const std::vector<std::string> kWakeProfiles{
+        "Slightly sensitive", "Moderately sensitive", "Very sensitive", "Custom"};
+    std::string wake_sensitivity_profile = kWakeProfiles.front();
+    // Keep the last manual settings when temporarily trying a preset.
+    std::optional<double> custom_wake_1;
+    std::optional<double> custom_wake_2;
 
     // Seconds; nullopt = CLI default.
     std::optional<double> continue_conversation_delay;
@@ -81,6 +89,8 @@ class Preferences {
     bool voice_backend_migrated() const noexcept { return voice_backend_migrated_; }
     bool is_mic_muted() const noexcept { return mic_mute.value_or(format_ == Format::kSound ? 0 : 1) == 0; }
     void set_mic_muted(bool muted) noexcept { mic_mute = muted ? 0 : 1; }
+
+    bool SelectWakeProfile(const std::string& profile);
 
     static Preferences ForPath(const std::filesystem::path& storage_path);
 

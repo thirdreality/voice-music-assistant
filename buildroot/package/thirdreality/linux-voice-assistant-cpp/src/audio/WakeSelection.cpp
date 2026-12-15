@@ -142,6 +142,31 @@ void ApplyWakeCutoffs(WakeWordEngine& primary, WakeWordEngine* shadow,
           prefs.linear_tts_stop_word_cutoff);
 }
 
+// Use only the loaded model's own presets. OpenWakeWord and third-party
+// manifests without presets retain their original probability cutoff.
+void ResolveWakeSensitivities(WakeWordEngine& primary, state::Preferences& prefs) {
+    const auto& profiles = state::Preferences::kWakeProfiles;
+    const auto profile = std::find(profiles.begin(), profiles.end(), prefs.wake_sensitivity_profile);
+    const auto level = static_cast<std::size_t>(profile - profiles.begin());
+    const auto micro = primary.SnapshotModels();
+    const auto open = primary.SnapshotOpenModels();
+    const auto& ids = prefs.active_wake_words;
+    for (std::size_t i = 0; i < 2; ++i) {
+        auto& cutoff = i == 0 ? prefs.wake_word_1_sensitivity : prefs.wake_word_2_sensitivity;
+        if (prefs.wake_sensitivity_profile == "Custom" && cutoff) continue;
+        cutoff.reset();
+        if (i >= ids.size() || !ids[i]) continue;
+        for (const auto& model : micro) {
+            const auto& cfg = model->config();
+            if (cfg.id != *ids[i]) continue;
+            cutoff = cfg.sensitivity_cutoffs && level < cfg.sensitivity_cutoffs->size()
+                         ? (*cfg.sensitivity_cutoffs)[level] : cfg.probability_cutoff;
+        }
+        for (const auto& model : open)
+            if (model->config().id == *ids[i]) cutoff = model->config().probability_cutoff;
+    }
+}
+
 // Both detector workers are stopped by the caller across replacement.
 void InstallWakeSelection(WakeSelection selection, WakeWordEngine& primary, WakeWordEngine* shadow,
                           state::Preferences& prefs) {
@@ -151,17 +176,8 @@ void InstallWakeSelection(WakeSelection selection, WakeWordEngine& primary, Wake
     if (shadow) shadow->SetActiveModels(std::move(selection.shadow));
     prefs.active_wake_words.assign(selection.ids.begin(), selection.ids.end());
     prefs.active_wake_types = std::move(selection.types);
-    for (std::size_t i = 0; i < selection.ids.size(); ++i) {
-        auto& cutoff = i == 0 ? prefs.wake_word_1_sensitivity : prefs.wake_word_2_sensitivity;
-        const auto& id = selection.ids[i];
-        if (!cutoff) {
-            for (const auto& m : primary.SnapshotModels())
-                if (m->config().id == id) cutoff = m->config().probability_cutoff;
-            for (const auto& m : primary.SnapshotOpenModels())
-                if (m->config().id == id) cutoff = m->config().probability_cutoff;
-        }
-        SetWakeCutoff(id, static_cast<float>(*cutoff), primary, shadow);
-    }
+    ResolveWakeSensitivities(primary, prefs);
+    ApplyWakeCutoffs(primary, shadow, prefs, WakeMode::kIdle);
 }
 
 }  // namespace lva::audio

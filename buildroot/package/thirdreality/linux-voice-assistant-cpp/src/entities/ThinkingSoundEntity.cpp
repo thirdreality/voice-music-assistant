@@ -15,8 +15,9 @@ constexpr const char* kDisplayName = "Thinking Sound";
 }  // namespace
 
 ThinkingSoundEntity::ThinkingSoundEntity(std::uint32_t key,
-                                         lva::state::ServerState& state)
-    : Entity(key, kObjectId, kDisplayName), state_(state) {}
+                                         lva::state::ServerState& state, Cue cue)
+    : Entity(key, cue == Cue::Wake ? "wake_sound" : kObjectId,
+             cue == Cue::Wake ? "Wake Sound" : kDisplayName), state_(state), cue_(cue) {}
 
 void ThinkingSoundEntity::OnListEntities(const ResponseSink& sink) {
     ::ListEntitiesSwitchResponse resp;
@@ -31,7 +32,8 @@ void ThinkingSoundEntity::OnListEntities(const ResponseSink& sink) {
 void ThinkingSoundEntity::OnSubscribeStates(const ResponseSink& sink) {
     ::SwitchStateResponse resp;
     resp.set_key(key());
-    resp.set_state(state_.preferences.thinking_sound != 0);
+    resp.set_state(cue_ == Cue::Wake ? state_.preferences.wake_sound
+                                     : state_.preferences.thinking_sound != 0);
     sink(lva::proto::kIdSwitchStateResponse, resp);
 }
 
@@ -44,10 +46,17 @@ void ThinkingSoundEntity::OnCommand(
     if (cmd.key() != key()) return;
 
     const bool new_state = cmd.state();
-    LVA_LOGI(kTag, "command: thinking_sound -> %s",
+    LVA_LOGI(kTag, "command: %s -> %s", object_id().c_str(),
              new_state ? "true" : "false");
 
-    state_.PersistThinkingSound(new_state);
+    if (cue_ == Cue::Wake) {
+        if (state_.preferences.wake_sound != new_state) {
+            state_.preferences.wake_sound = new_state;
+            if (!state_.SavePreferences()) LVA_LOGW(kTag, "cannot save wake sound");
+        }
+    } else {
+        state_.PersistThinkingSound(new_state);
+    }
 
     ::SwitchStateResponse resp;
     resp.set_key(key());

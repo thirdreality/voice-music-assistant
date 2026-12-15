@@ -427,7 +427,7 @@ void Satellite::StartPipeline(const PendingWake& wake) {
     }
     if (wake_audio_bytes != 0 || (bypass_check && is_streaming_audio_)) return;
 
-    if (announce_player_ == nullptr) {
+    if (!state_.preferences.wake_sound || announce_player_ == nullptr) {
         if (local_voice) BeginLocalListening();
         return;
     }

@@ -36,6 +36,8 @@ aarch64, Buildroot).
 |---|---|
 | Media Player | `linux_voice_assistant_media_player` |
 | Mute (microphone input) | `mute` |
+| Wake Sound | `wake_sound` |
+| Wake Word Sensitivity | `wake_word_sensitivity` |
 | Thinking Sound | `thinking_sound` |
 | Wake Word 1 / 2 Sensitivity | `wake_word_1_sensitivity`, `wake_word_2_sensitivity` |
 | Playback Wake Word 1 / 2 Cutoff | `playback_wake_word_1_cutoff`, `playback_wake_word_2_cutoff` |
@@ -68,6 +70,33 @@ aarch64, Buildroot).
 The Mute switch disables microphone input and wake-word detection. Music,
 announcements, TTS and timer sounds continue playing while the microphone
 is muted. Mute feedback tones play only when speaker playback is idle.
+
+### Wake settings
+
+**Wake Sound** defaults to on. Turn it off to listen without a chime.
+**Thinking Sound** is independent.
+
+**Wake Word Sensitivity** applies to both slots. The three presets follow
+[Home Assistant Voice PE](https://github.com/esphome/home-assistant-voice-pe/blob/26.9.0/home-assistant-voice.yaml#L1782-L1816).
+New installations start at **Slightly sensitive**. Higher sensitivity lowers
+the required match score and can increase false wakes.
+
+| Packaged microWakeWord model | Slightly sensitive | Moderately sensitive | Very sensitive |
+|---|---|---|---|
+| Okay Nabu | 0.85 | 0.69 | 0.56 |
+| Hey Jarvis | 0.97 | 0.92 | 0.83 |
+| Hey Mycroft | 0.99 | 0.95 | 0.93 |
+
+Changing a model in preset mode loads its own thresholds. OpenWakeWord and
+microWakeWord models without a `micro.sensitivity_cutoffs` array (including
+Alexa) use their manifest cutoff at all three levels. To tune these models,
+enable **Wake Word 1 Sensitivity** or **Wake Word 2 Sensitivity**.
+
+Previously saved numeric settings start in **Custom**. Writing either
+numeric entity selects **Custom** and keeps the other slot's current value.
+Returning to **Custom** after trying presets restores the saved manual
+values by slot. Stop detection and explicit playback, TTS and verification
+cutoffs remain independent.
 
 ### HA speech gain and diagnostics
 

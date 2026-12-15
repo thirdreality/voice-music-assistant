@@ -1,7 +1,9 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
+#include <optional>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -28,6 +30,7 @@ class MicroWakeWord {
         // Initial value; the live threshold is cutoff_live_.
         float    probability_cutoff   = 0.85f;
         int      sliding_window_size  = 5;
+        std::optional<std::array<float, 3>> sensitivity_cutoffs;
     };
 
     MicroWakeWord();

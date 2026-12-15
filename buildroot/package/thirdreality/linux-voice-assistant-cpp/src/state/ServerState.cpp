@@ -96,8 +96,14 @@ void ServerState::PersistContinueConversationDelay(double seconds) {
 void ServerState::PersistWakeWordSensitivity(int n, double value) {
     auto& slot = (n == 1) ? preferences.wake_word_1_sensitivity
                           : preferences.wake_word_2_sensitivity;
-    if (slot.has_value() && std::abs(*slot - value) < 1e-4) return;
+    const bool manual = preferences.wake_sensitivity_profile == "Custom";
+    if (manual && slot.has_value() && std::abs(*slot - value) < 1e-4) return;
+    preferences.wake_sensitivity_profile = "Custom";
     slot = value;
+    if (!manual && broadcast) {
+        for (const auto& entity : entities)
+            if (entity->object_id() == "wake_word_sensitivity") entity->OnSubscribeStates(broadcast);
+    }
     if (effects_.wake_sensitivity_changed) effects_.wake_sensitivity_changed(n, value);
     if (!SavePreferences()) {
         LVA_LOGW(kTag, "PersistWakeWordSensitivity(%d, %.4f): save failed",

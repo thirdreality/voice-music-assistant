@@ -56,6 +56,12 @@ std::unique_ptr<MicroWakeWord> MicroWakeWord::FromConfig(
     cfg.model_path = json_path.parent_path() / model_rel;
 
     if (auto it = j.find("micro"); it != j.end() && it->is_object()) {
+        if (auto p = it->find("sensitivity_cutoffs"); p != it->end() && p->is_array() &&
+            p->size() == 3 && (*p)[0].is_number() && (*p)[1].is_number() && (*p)[2].is_number()) {
+            const auto levels = p->get<std::array<float, 3>>();
+            if (1 >= levels[0] && levels[0] >= levels[1] && levels[1] >= levels[2] && levels[2] > 0)
+                cfg.sensitivity_cutoffs = levels;
+        }
         if (auto p = it->find("probability_cutoff"); p != it->end() && p->is_number()) {
             cfg.probability_cutoff = p->get<float>();
         }

@@ -7,6 +7,7 @@
   "trained_languages": ["en"],
   "version": 2,
   "micro": {
+    "sensitivity_cutoffs": [0.99, 0.95, 0.93],
     "probability_cutoff": 0.95,
     "sliding_window_size": 5,
     "feature_step_size": 10,

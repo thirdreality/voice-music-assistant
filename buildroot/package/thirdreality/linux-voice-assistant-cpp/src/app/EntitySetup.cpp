@@ -5,6 +5,7 @@
 #include "app/Application.h"
 #include "audio/AudioCapture.h"
 #include "audio/LibMpvPlayer.h"
+#include "audio/WakeSelection.h"
 #include "audio/WebRtcProcessor.h"
 #include "entities/DiagnosticSensor.h"
 #include "entities/EventEntity.h"
@@ -414,6 +415,31 @@ void Application::RegisterEntities() {
                    if (!sendspin_hub) return std::nullopt;
                    return sendspin_hub->OutputStalls();
                });
+
+    // Append new controls so previously published entity keys remain stable.
+    using Sound = lva::entities::ThinkingSoundEntity;
+    state.entities.push_back(std::make_unique<Sound>(next_key++, state, Sound::Cue::Wake));
+    state.entities.push_back(std::make_unique<SelectEntity>(
+        next_key++, SelectEntity::Config{
+            .object_id = "wake_word_sensitivity",
+            .display_name = "Wake Word Sensitivity",
+            .icon = "mdi:ear-hearing",
+            .options = state.preferences.kWakeProfiles,
+            .getter = [this] { return state.preferences.wake_sensitivity_profile; },
+            .setter = [this](const std::string& profile) {
+                auto& prefs = state.preferences;
+                if (!prefs.SelectWakeProfile(profile)) return;
+                if (wakeword_engine) audio::ResolveWakeSensitivities(*wakeword_engine, prefs);
+                if (satellite) satellite->RefreshWakeCutoffs();
+                if (!state.SavePreferences()) LVA_LOGW(kTag, "cannot save wake sensitivity");
+                if (!state.broadcast) return;
+                for (const auto& entity : state.entities) {
+                    const auto& id = entity->object_id();
+                    if (id == "wake_word_1_sensitivity" || id == "wake_word_2_sensitivity")
+                        entity->OnSubscribeStates(state.broadcast);
+                }
+            },
+        }));
 
     LVA_LOGI(kTag, "registered %zu entities", state.entities.size());
 
