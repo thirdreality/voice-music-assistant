@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "audio/OpenWakeWordFeatures.h"
+#include "audio/WakeCutoffs.h"
 
 namespace lva::state { class Preferences; }
 namespace lva::audio {
@@ -33,7 +34,7 @@ void InstallWakeSelection(WakeSelection selection, WakeWordEngine& primary, Wake
                           state::Preferences& prefs);
 enum class WakeMode { kIdle, kPlayback, kAnnouncement, kVerified };
 void ApplyWakeCutoffs(WakeWordEngine& primary, WakeWordEngine* shadow,
-                      const state::Preferences& prefs, WakeMode mode);
+                      const state::Preferences& prefs, const WakeCutoffs& cutoffs, WakeMode mode);
 void SetWakeCutoff(const std::string& id, float value, WakeWordEngine& primary, WakeWordEngine* shadow);
 
 }  // namespace lva::audio

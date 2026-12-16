@@ -3,20 +3,26 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <optional>
 
 #include "audio/PcmRingBuffer.h"
-#include "state/Preferences.h"
 
 namespace lva::audio {
 
+// Startup policy only. The frontend already controls microphone gain.
+// A null multiplier opts into estimating an extra gain for each HA turn.
+struct HaAudioGainConfig {
+    std::optional<float> multiplier = 1.f;
+    float auto_limit = 1.5f;
+};
+
 // Core selects a channel after the device requests the turn. A single static
 // multiplier must leave headroom on both. Never wait for PCM or replay a turn.
-inline float HaAudioGain(const state::Preferences& prefs, const PcmRingBuffer& ring,
-                         bool playback) {
-    if (prefs.ha_audio_gain_mode == "Standard" || playback) return 1.f;
-    if (prefs.ha_audio_gain_mode == "Manual")
-        return static_cast<float>(prefs.ha_audio_multiplier);
-    if (prefs.ha_audio_gain_mode != "Auto" || prefs.speech_boost_db != 0) return 1.f;
+inline float HaAudioGain(const HaAudioGainConfig& config, const PcmRingBuffer& ring,
+                         bool playback, int speech_boost_db) {
+    if (playback) return 1.f;
+    if (config.multiplier) return *config.multiplier;
+    if (speech_boost_db != 0) return 1.f;
 
     constexpr std::size_t frames = 160;  // 10 ms at 16 kHz
     std::array<std::int16_t, frames * 2> pcm;
@@ -48,11 +54,11 @@ inline float HaAudioGain(const state::Preferences& prefs, const PcmRingBuffer& r
     // Reject silence, short impulses and steady noise. Leave ~3 dB of peak
     // headroom in the observed window. Later speech can still be louder.
     if (voiced < 6 || max_power < 6.25 * min_power || !peak) return 1.f;
-    // Use the same 0.05 steps as the HA controls.
+    // Choose the largest safe multiplier in 0.05 steps.
     for (int step = 40; step > 20; --step) {
         const float factor = step / 20.f;
-        if (factor <= static_cast<float>(prefs.ha_auto_gain_limit) &&
-            factor * peak <= 23000 && factor * factor * max_power <= 2400 * 2400)
+        if (factor <= config.auto_limit && factor * peak <= 23000 &&
+            factor * factor * max_power <= 2400 * 2400)
             return factor;
     }
     return 1.f;

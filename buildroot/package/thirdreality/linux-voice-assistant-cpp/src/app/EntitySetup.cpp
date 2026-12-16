@@ -14,7 +14,6 @@
 #include "entities/NetworkSwitchEntity.h"
 #include "entities/NumberEntity.h"
 #include "entities/SelectEntity.h"
-#include "entities/SendspinSwitchEntity.h"
 #include "entities/ThinkingSoundEntity.h"
 #include "entities/UpdateEntity.h"
 #include "satellite/LocalTts.h"
@@ -249,17 +248,7 @@ void Application::RegisterEntities() {
                             },
                     }));
 
-    state.entities.push_back(std::make_unique<lva::entities::SendspinSwitchEntity>(
-        next_key++, [this] { return state.preferences.sendspin_enabled; },
-        [this](bool on) {
-            state.PersistSendspinEnabled(on);
-            if (on == sendspin_hub->IsStarted()) return;
-            if (on && !SetSendspinRunning(true)) {
-                LVA_LOGW(kTag, "Sendspin start failed; retrying");
-            } else if (!on) {
-                SetSendspinRunning(false);
-            }
-        }));
+    ++next_key;  // Reserve the retired Sendspin switch key for existing HA devices.
 
     const std::uint32_t home_button_entity_key = next_key++;
     {
@@ -303,86 +292,9 @@ void Application::RegisterEntities() {
                         },
                     }));
 
-    // Zero means automatic. An actual zero threshold would trigger on noise.
-    for (const auto& cutoff : lva::state::kWakeCutoffs) {
-        const auto field = cutoff.field;
-        state.entities.push_back(std::make_unique<lva::entities::NumberEntity>(
-            next_key++, lva::entities::NumberEntity::Config{
-                .object_id = cutoff.key,
-                .display_name = cutoff.name,
-                .icon = "mdi:tune",
-                .min_value = 0.0,
-                .max_value = 1.0,
-                .step = 0.001,
-                .mode_enum = 1,
-                .disabled_by_default = true,
-                .getter = [this, field] { return (state.preferences.*field).value_or(0.0); },
-                .setter = [this, field](double value) {
-                    auto& setting = state.preferences.*field;
-                    if (value == setting.value_or(0.0)) return;
-                    setting = value > 0 ? std::optional<double>(value) : std::nullopt;
-                    if (satellite) satellite->RefreshWakeCutoffs();
-                    if (!state.SavePreferences()) LVA_LOGW(kTag, "cannot save wake cutoff");
-                },
-            }));
-    }
-
-    // The retired mic_gain Number accepted 0..31. Never reinterpret those
-    // values or its stored mic_auto_gain as a server-side amplitude factor.
-    using lva::entities::NumberEntity;
-    using lva::entities::SelectEntity;
-    state.entities.push_back(std::make_unique<SelectEntity>(
-        next_key++, SelectEntity::Config{
-            .object_id = "ha_audio_gain_mode",
-            .display_name = "Mic Auto Gain",
-            .icon = "mdi:microphone-plus",
-            .options = {"Standard", "Manual", "Auto"},
-            .disabled_by_default = true,
-            .getter = [this] { return state.preferences.ha_audio_gain_mode; },
-            .setter = [this](const std::string& mode) {
-                if (mode != "Standard" && mode != "Manual" && mode != "Auto") return;
-                if (state.preferences.ha_audio_gain_mode == mode) return;
-                state.preferences.ha_audio_gain_mode = mode;
-                if (!state.SavePreferences()) LVA_LOGW(kTag, "cannot save HA gain mode");
-            },
-        }));
-    auto add_gain = [this, &next_key](const char* id, const char* name, double minimum,
-                                      double lva::state::Preferences::*field) {
-        state.entities.push_back(std::make_unique<NumberEntity>(
-            next_key++, NumberEntity::Config{
-                .object_id = id,
-                .display_name = name,
-                .icon = "mdi:tune",
-                .min_value = minimum,
-                .max_value = 2.0,
-                .step = 0.05,
-                .disabled_by_default = true,
-                .getter = [this, field] { return state.preferences.*field; },
-                .setter = [this, field](double value) {
-                    if (state.preferences.*field == value) return;
-                    state.preferences.*field = value;
-                    if (!state.SavePreferences()) LVA_LOGW(kTag, "cannot save HA audio multiplier");
-                },
-            }));
-    };
-    add_gain("ha_audio_multiplier", "HA Audio Multiplier", 0.5, &lva::state::Preferences::ha_audio_multiplier);
-    add_gain("ha_auto_gain_limit", "HA Auto Gain Limit", 1.0, &lva::state::Preferences::ha_auto_gain_limit);
-
-    state.entities.push_back(std::make_unique<NumberEntity>(
-        next_key++, NumberEntity::Config{
-            .object_id = "ha_command_pre_roll_ms",
-            .display_name = "HA Command Pre-roll (ms)",
-            .icon = "mdi:timer-outline",
-            .min_value = 0,
-            .max_value = 2000,
-            .step = 10,
-            .disabled_by_default = true,
-            .getter = [this] { return state.preferences.ha_command_pre_roll_ms.value_or(state.wake_pre_roll_ms); },
-            .setter = [this](double value) {
-                state.preferences.ha_command_pre_roll_ms = static_cast<int>(value + 0.5);
-                if (!state.SavePreferences()) LVA_LOGW(kTag, "cannot save HA command pre-roll");
-            },
-        }));
+    // Reserve the retired scene cutoffs and HA gain/pre-roll controls.
+    // Diagnostics and wake controls must keep their existing API keys.
+    next_key += 14 + 4;
 
     using lva::entities::DiagnosticSensor;
     auto add_sensor = [this, &next_key](const char* id, const char* name, const char* unit,
@@ -424,6 +336,7 @@ void Application::RegisterEntities() {
                });
 
     // Append new controls so previously published entity keys remain stable.
+    using lva::entities::SelectEntity;
     using Sound = lva::entities::ThinkingSoundEntity;
     state.entities.push_back(std::make_unique<Sound>(next_key++, state, Sound::Cue::Wake));
     state.entities.push_back(std::make_unique<SelectEntity>(

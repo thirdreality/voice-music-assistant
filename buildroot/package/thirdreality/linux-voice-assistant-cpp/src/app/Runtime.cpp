@@ -135,7 +135,7 @@ bool Application::HandleControl(const std::string& cmd) {
         return true;
     }
     if (cmd == "LED_TOGGLE") {
-        sendspin_hub->ToggleLed();
+        if (sendspin_hub) sendspin_hub->ToggleLed();
         return true;
     }
     if (cmd == "HOME_SINGLE" || cmd == "HOME_DOUBLE" || cmd == "HOME_TRIPLE") {
@@ -209,40 +209,7 @@ void Application::RegisterRuntime() {
         }
     }
 
-    // sendspin-cpp delivers its callbacks from loop() on this thread.
-    if (state.preferences.sendspin_enabled && !SetSendspinRunning(true)) {
-        LVA_LOGW(kTag, "Sendspin start failed; retrying");
-    }
-    sendspin_tick_fd = ::timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
-    if (sendspin_tick_fd >= 0) {
-        itimerspec ts{};
-        ts.it_value.tv_nsec = 33'000'000;
-        ts.it_interval.tv_nsec = 33'000'000;
-        if (::timerfd_settime(sendspin_tick_fd, 0, &ts, nullptr) == 0) {
-            server->AddAuxFd(sendspin_tick_fd, [this] {
-                std::uint64_t expirations = 0;
-                while (::read(sendspin_tick_fd, &expirations, sizeof(expirations)) > 0) {
-                }
-                // Enabled but not running (e.g. PulseAudio was not up yet):
-                // retry every 5 s.
-                static auto next_retry = std::chrono::steady_clock::now();
-                if (state.preferences.sendspin_enabled && !sendspin_hub->IsStarted() &&
-                    std::chrono::steady_clock::now() >= next_retry) {
-                    next_retry = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-                    if (SetSendspinRunning(true)) {
-                        LVA_LOGI(kTag, "Sendspin started on retry");
-                    }
-                }
-                sendspin_hub->Loop();
-            });
-        } else {
-            LVA_LOGE(kTag, "sendspin timerfd_settime failed");
-            ::close(sendspin_tick_fd);
-            sendspin_tick_fd = -1;
-        }
-    } else {
-        LVA_LOGE(kTag, "sendspin timerfd_create failed");
-    }
+    RegisterSendspinRuntime();
 }
 
 }  // namespace lva::app

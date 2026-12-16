@@ -16,6 +16,8 @@
 #include <google/protobuf/message_lite.h>
 
 #include "app/Defaults.h"
+#include "audio/HaAudioGain.h"
+#include "audio/WakeCutoffs.h"
 #include "entities/Entity.h"
 #include "state/Preferences.h"
 #include "state/PreferencesWriter.h"
@@ -63,6 +65,8 @@ class ServerState {
     std::atomic<double> volume{1.0};
 
     std::int64_t continue_conversation_delay_ns = 500'000'000LL;
+    audio::HaAudioGainConfig ha_audio_gain;
+    audio::WakeCutoffs wake_cutoffs;
     int wake_pre_roll_ms = app::kDefaultWakePreRollMs;
     // Explicitly selected backend policy, including while a local model is loading.
     std::string default_voice_backend = "ha";
@@ -160,8 +164,6 @@ class ServerState {
 
     // "ha" or "local".
     void PersistVoiceBackend(const std::string& backend);
-
-    void PersistSendspinEnabled(bool enabled);
 
     // Shows a notification in HA (persistent_notification.create). The id
     // replaces an earlier notification with the same id. If HA is offline,

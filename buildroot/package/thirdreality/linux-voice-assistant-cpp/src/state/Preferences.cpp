@@ -208,16 +208,6 @@ void PopulateFromJson(Preferences& out,
         }
         return std::nullopt;
     };
-    if (const auto it = obj.find("ha_audio_gain_mode"); it != obj.end() &&
-        (*it == "Auto" || *it == "Manual"))
-        out.ha_audio_gain_mode = it->get<std::string>();
-    if (auto value = load_optional_double("ha_audio_multiplier"); value && *value >= .5 && *value <= 2)
-        out.ha_audio_multiplier = *value;
-    if (auto value = load_optional_double("ha_auto_gain_limit"); value && *value >= 1 && *value <= 2)
-        out.ha_auto_gain_limit = *value;
-    if (auto value = load_optional_double("ha_command_pre_roll_ms");
-        value && *value >= 0 && *value <= 2000 && std::trunc(*value) == *value)
-        out.ha_command_pre_roll_ms = static_cast<int>(*value);
     out.wake_word_1_sensitivity = load_optional_double("wake_word_1_sensitivity");
     out.wake_word_2_sensitivity = load_optional_double("wake_word_2_sensitivity");
     if (auto it = obj.find("wake_sound"); it != obj.end())
@@ -232,12 +222,6 @@ void PopulateFromJson(Preferences& out,
     out.custom_wake_1 = load_optional_double("custom_wake_1");
     out.custom_wake_2 = load_optional_double("custom_wake_2");
     out.stop_word_sensitivity   = load_optional_double("stop_word_sensitivity");
-    const auto load_cutoff = [&](const char* key) -> std::optional<double> {
-        const auto value = load_optional_double(key);
-        return value && *value > 0 && *value <= 1 ? value : std::nullopt;
-    };
-    for (const auto& setting : kWakeCutoffs)
-        out.*setting.field = load_cutoff(setting.key);
     out.continue_conversation_delay =
         load_optional_double("continue_conversation_delay");
 
@@ -249,7 +233,7 @@ void PopulateFromJson(Preferences& out,
         out.tts_rate = it->get<int>();
     }
     if (auto it = obj.find("sendspin_enabled"); it != obj.end()) {
-        out.sendspin_enabled = CoerceInt(*it, 1) != 0;
+        out.legacy_sendspin_enabled = CoerceInt(*it, 1) != 0;
     }
 }
 
@@ -286,13 +270,6 @@ void ApplyToJson(const Preferences& prefs, nlohmann::json& obj) {
         }
     }
 
-    obj["ha_audio_gain_mode"] = prefs.ha_audio_gain_mode;
-    obj["ha_audio_multiplier"] = prefs.ha_audio_multiplier;
-    obj["ha_auto_gain_limit"] = prefs.ha_auto_gain_limit;
-    if (prefs.ha_command_pre_roll_ms)
-        obj["ha_command_pre_roll_ms"] = *prefs.ha_command_pre_roll_ms;
-    else
-        obj.erase("ha_command_pre_roll_ms");
     obj["speech_boost_db"] = prefs.speech_boost_db;
     obj["mic_noise_suppression"] = prefs.mic_noise_suppression;
 
@@ -309,8 +286,6 @@ void ApplyToJson(const Preferences& prefs, nlohmann::json& obj) {
     store_optional_double("wake_word_1_sensitivity", prefs.wake_word_1_sensitivity);
     store_optional_double("wake_word_2_sensitivity", prefs.wake_word_2_sensitivity);
     store_optional_double("stop_word_sensitivity",   prefs.stop_word_sensitivity);
-    for (const auto& setting : kWakeCutoffs)
-        store_optional_double(setting.key, prefs.*setting.field);
     store_optional_double("continue_conversation_delay",
                           prefs.continue_conversation_delay);
 
@@ -324,7 +299,6 @@ void ApplyToJson(const Preferences& prefs, nlohmann::json& obj) {
     } else {
         obj.erase("tts_rate");
     }
-    obj["sendspin_enabled"] = prefs.sendspin_enabled ? 1 : 0;
 }
 
 }  // namespace
@@ -451,10 +425,6 @@ std::set<std::string> Preferences::ChangedFields(const Preferences& previous) co
     changed("wake_sensitivity_profile", wake_sensitivity_profile, previous.wake_sensitivity_profile);
     changed("thinking_sound", thinking_sound, previous.thinking_sound);
     changed("mic_mute", mic_mute, previous.mic_mute);
-    changed("ha_audio_gain_mode", ha_audio_gain_mode, previous.ha_audio_gain_mode);
-    changed("ha_audio_multiplier", ha_audio_multiplier, previous.ha_audio_multiplier);
-    changed("ha_auto_gain_limit", ha_auto_gain_limit, previous.ha_auto_gain_limit);
-    changed("ha_command_pre_roll_ms", ha_command_pre_roll_ms, previous.ha_command_pre_roll_ms);
     changed("speech_boost_db", speech_boost_db, previous.speech_boost_db);
     changed("mic_noise_suppression", mic_noise_suppression, previous.mic_noise_suppression);
     changed("wake_word_1_sensitivity", wake_word_1_sensitivity, previous.wake_word_1_sensitivity);
@@ -463,14 +433,11 @@ std::set<std::string> Preferences::ChangedFields(const Preferences& previous) co
     if (keys.count("wake_word_1_sensitivity") || keys.count("wake_word_2_sensitivity"))
         keys.emplace("wake_sensitivity_profile");
     changed("stop_word_sensitivity", stop_word_sensitivity, previous.stop_word_sensitivity);
-    for (const auto& setting : kWakeCutoffs)
-        changed(setting.key, this->*setting.field, previous.*setting.field);
     changed("continue_conversation_delay", continue_conversation_delay,
             previous.continue_conversation_delay);
     changed("voice_backend", voice_backend, previous.voice_backend);
     changed("media_muted", media_muted, previous.media_muted);
     changed("tts_rate", tts_rate, previous.tts_rate);
-    changed("sendspin_enabled", sendspin_enabled, previous.sendspin_enabled);
     return keys;
 }
 

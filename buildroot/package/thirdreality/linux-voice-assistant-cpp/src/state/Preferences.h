@@ -43,29 +43,6 @@ class Preferences {
     std::optional<double> wake_word_2_sensitivity;
     std::optional<double> stop_word_sensitivity;
 
-    std::optional<double> playback_wake_word_1_cutoff;
-    std::optional<double> playback_wake_word_2_cutoff;
-    std::optional<double> playback_stop_word_cutoff;
-
-    std::optional<double> verified_wake_word_1_cutoff;
-    std::optional<double> verified_wake_word_2_cutoff;
-
-    std::optional<double> tts_wake_word_1_cutoff;
-    std::optional<double> tts_wake_word_2_cutoff;
-    std::optional<double> tts_stop_word_cutoff;
-    std::optional<double> linear_playback_wake_word_1_cutoff;
-    std::optional<double> linear_playback_wake_word_2_cutoff;
-    std::optional<double> linear_playback_stop_word_cutoff;
-    std::optional<double> linear_tts_wake_word_1_cutoff;
-    std::optional<double> linear_tts_wake_word_2_cutoff;
-    std::optional<double> linear_tts_stop_word_cutoff;
-
-    // HA applies one multiplier to the channel selected for this turn.
-    std::string ha_audio_gain_mode = "Standard";
-    double ha_audio_multiplier = 1.0;
-    double ha_auto_gain_limit = 1.5;
-    std::optional<int> ha_command_pre_roll_ms;
-
     int speech_boost_db = 0;  // 0..12, processed speech only
 
     // WebRTC noise suppression, 0 = off, 1..4 = suppression strength.
@@ -77,8 +54,8 @@ class Preferences {
     // Local TTS speed in words per minute; nullopt = built-in default.
     std::optional<int>         tts_rate;
 
-    // In-process Sendspin player (Music Assistant).
-    bool sendspin_enabled = true;
+    // Read-only fallback for devices upgraded from the HA Sendspin switch.
+    bool legacy_sendspin_enabled = true;
 
     // sound.json microphone switch.
     // Absent or invalid values carry no instruction for the running device.
@@ -116,44 +93,6 @@ class Preferences {
     bool mic_noise_default_applied_ = true;
     bool voice_backend_migrated_ = false;
     std::string raw_data_text_;
-};
-
-// Keep the JSON keys, HA object IDs and persistence tracking in sync.
-struct WakeCutoffSetting {
-    const char* key;
-    const char* name;
-    std::optional<double> Preferences::*field;
-};
-
-inline constexpr WakeCutoffSetting kWakeCutoffs[] = {
-    {"playback_wake_word_1_cutoff", "Playback Wake Word 1 Cutoff",
-     &Preferences::playback_wake_word_1_cutoff},
-    {"playback_wake_word_2_cutoff", "Playback Wake Word 2 Cutoff",
-     &Preferences::playback_wake_word_2_cutoff},
-    {"playback_stop_word_cutoff", "Playback Stop Word Cutoff",
-     &Preferences::playback_stop_word_cutoff},
-    {"verified_wake_word_1_cutoff", "Verified Wake Word 1 Cutoff",
-     &Preferences::verified_wake_word_1_cutoff},
-    {"verified_wake_word_2_cutoff", "Verified Wake Word 2 Cutoff",
-     &Preferences::verified_wake_word_2_cutoff},
-    {"tts_wake_word_1_cutoff", "TTS Wake Word 1 Cutoff",
-     &Preferences::tts_wake_word_1_cutoff},
-    {"tts_wake_word_2_cutoff", "TTS Wake Word 2 Cutoff",
-     &Preferences::tts_wake_word_2_cutoff},
-    {"tts_stop_word_cutoff", "TTS Stop Word Cutoff",
-     &Preferences::tts_stop_word_cutoff},
-    {"linear_playback_wake_word_1_cutoff", "Linear Playback Wake Word 1 Cutoff",
-     &Preferences::linear_playback_wake_word_1_cutoff},
-    {"linear_playback_wake_word_2_cutoff", "Linear Playback Wake Word 2 Cutoff",
-     &Preferences::linear_playback_wake_word_2_cutoff},
-    {"linear_playback_stop_word_cutoff", "Linear Playback Stop Word Cutoff",
-     &Preferences::linear_playback_stop_word_cutoff},
-    {"linear_tts_wake_word_1_cutoff", "Linear TTS Wake Word 1 Cutoff",
-     &Preferences::linear_tts_wake_word_1_cutoff},
-    {"linear_tts_wake_word_2_cutoff", "Linear TTS Wake Word 2 Cutoff",
-     &Preferences::linear_tts_wake_word_2_cutoff},
-    {"linear_tts_stop_word_cutoff", "Linear TTS Stop Word Cutoff",
-     &Preferences::linear_tts_stop_word_cutoff},
 };
 
 }  // namespace lva::state

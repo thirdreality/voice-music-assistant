@@ -2,9 +2,12 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 
 #include "app/Defaults.h"
+#include "audio/HaAudioGain.h"
+#include "audio/WakeCutoffs.h"
 
 namespace lva::app {
 
@@ -13,9 +16,12 @@ struct CliOptions {
     std::string host = "0.0.0.0";
     std::string audio_device;
     std::uint16_t port = 6053;
+    std::optional<bool> sendspin_enabled;  // Unset honors the saved switch on upgrade.
     std::filesystem::path preferences_file = "/data/conf/sound.json";
     std::string wakeword_type = "micro";  // "micro" or "open"
     std::string wakeword_models = "okay_nabu";
+    audio::HaAudioGainConfig ha_audio_gain;
+    audio::WakeCutoffs wake_cutoffs;
     int wake_pre_roll_ms = kDefaultWakePreRollMs;
 
     std::string capture_backend = "alsa";

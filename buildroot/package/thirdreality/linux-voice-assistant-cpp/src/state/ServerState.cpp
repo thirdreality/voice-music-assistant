@@ -60,15 +60,6 @@ void ServerState::PlayMuteToggleSound(bool muted) {
     if (effects_.mute_sound) effects_.mute_sound(muted);
 }
 
-void ServerState::PersistSendspinEnabled(bool enabled) {
-    if (preferences.sendspin_enabled == enabled) return;
-    preferences.sendspin_enabled = enabled;
-    if (!SavePreferences()) {
-        LVA_LOGW(kTag, "PersistSendspinEnabled(%d): save failed",
-                 enabled ? 1 : 0);
-    }
-}
-
 void ServerState::PersistThinkingSound(bool enabled) {
     const int desired = enabled ? 1 : 0;
     if (preferences.thinking_sound == desired) return;

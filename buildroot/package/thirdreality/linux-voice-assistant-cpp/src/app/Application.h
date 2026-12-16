@@ -65,7 +65,8 @@ class Application {
     std::string DownloadNotice() const;
     void RegisterEntities();
     void SetupSendspin();
-    bool SetSendspinRunning(bool run);
+    void RegisterSendspinRuntime();
+    bool StartSendspin();
     bool StartApi();
     void LoadWakeModels();
     void StartVoice();

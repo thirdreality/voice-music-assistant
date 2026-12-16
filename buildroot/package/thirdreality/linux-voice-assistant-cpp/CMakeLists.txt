@@ -240,7 +240,6 @@ add_executable(linux-voice-assistant-cpp
     src/entities/ThinkingSoundEntity.cpp
     src/entities/NumberEntity.cpp
     src/entities/SelectEntity.cpp
-    src/entities/SendspinSwitchEntity.cpp
     src/entities/NetworkSwitchEntity.cpp
     src/entities/MediaPlayerEntity.cpp
     src/entities/EventEntity.cpp

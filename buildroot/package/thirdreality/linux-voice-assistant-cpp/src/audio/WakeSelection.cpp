@@ -106,23 +106,20 @@ void SetWakeCutoff(const std::string& id, float value, WakeWordEngine& primary, 
 }
 
 void ApplyWakeCutoffs(WakeWordEngine& primary, WakeWordEngine* shadow,
-                      const state::Preferences& prefs, WakeMode mode) {
-    using Setting = std::optional<double>;
-    const auto apply = [&](const std::string& id, Setting normal, Setting playback,
-                           Setting linear_playback, Setting tts, Setting linear_tts,
-                           Setting verified = std::nullopt) {
+                      const state::Preferences& prefs, const WakeCutoffs& cutoffs, WakeMode mode) {
+    const auto apply = [&](const std::string& id, std::optional<double> normal,
+                           const WakeCutoffs::Detector& detector) {
         if (!normal) return;
-        Setting main, linear;
+        std::optional<float> main, linear;
         if (mode == WakeMode::kPlayback || mode == WakeMode::kAnnouncement) {
-            main = playback;
-            linear = linear_playback ? linear_playback : playback;
+            main = detector.playback;
+            linear = detector.linear_playback ? detector.linear_playback : main;
             if (mode == WakeMode::kAnnouncement) {
-                if (tts) main = tts;
-                if (linear_tts) linear = linear_tts;
-                else if (tts) linear = tts;
+                if (detector.tts) main = linear = detector.tts;
+                if (detector.linear_tts) linear = detector.linear_tts;
             }
         } else if (mode == WakeMode::kVerified) {
-            main = verified;  // The linear detector never uses a verification override.
+            main = detector.verified;
         }
         const float cutoff = main.value_or(*normal);
         SetDetectorCutoffs(id, cutoff, primary, shadow, *normal, linear,
@@ -130,16 +127,10 @@ void ApplyWakeCutoffs(WakeWordEngine& primary, WakeWordEngine* shadow,
     };
     const auto& ids = prefs.active_wake_words;
     if (!ids.empty() && ids[0])
-        apply(*ids[0], prefs.wake_word_1_sensitivity, prefs.playback_wake_word_1_cutoff,
-              prefs.linear_playback_wake_word_1_cutoff, prefs.tts_wake_word_1_cutoff,
-              prefs.linear_tts_wake_word_1_cutoff, prefs.verified_wake_word_1_cutoff);
+        apply(*ids[0], prefs.wake_word_1_sensitivity, cutoffs.wake_1);
     if (ids.size() > 1 && ids[1])
-        apply(*ids[1], prefs.wake_word_2_sensitivity, prefs.playback_wake_word_2_cutoff,
-              prefs.linear_playback_wake_word_2_cutoff, prefs.tts_wake_word_2_cutoff,
-              prefs.linear_tts_wake_word_2_cutoff, prefs.verified_wake_word_2_cutoff);
-    apply("stop", prefs.stop_word_sensitivity, prefs.playback_stop_word_cutoff,
-          prefs.linear_playback_stop_word_cutoff, prefs.tts_stop_word_cutoff,
-          prefs.linear_tts_stop_word_cutoff);
+        apply(*ids[1], prefs.wake_word_2_sensitivity, cutoffs.wake_2);
+    apply("stop", prefs.stop_word_sensitivity, cutoffs.stop);
 }
 
 // Use only the loaded model's own presets. OpenWakeWord and third-party
@@ -177,7 +168,7 @@ void InstallWakeSelection(WakeSelection selection, WakeWordEngine& primary, Wake
     prefs.active_wake_words.assign(selection.ids.begin(), selection.ids.end());
     prefs.active_wake_types = std::move(selection.types);
     ResolveWakeSensitivities(primary, prefs);
-    ApplyWakeCutoffs(primary, shadow, prefs, WakeMode::kIdle);
+    ApplyWakeCutoffs(primary, shadow, prefs, {}, WakeMode::kIdle);
 }
 
 }  // namespace lva::audio

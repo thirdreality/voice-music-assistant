@@ -364,8 +364,8 @@ void Satellite::StartPipeline(const PendingWake& wake) {
         const auto channels = mic_ring_.ChannelCount();
         // The verified prefix describes the actual detector boundary. Never
         // shorten it to compensate for a server-side STT trim.
-        const int ordinary_ms = state_.preferences.ha_command_pre_roll_ms.value_or(state_.wake_pre_roll_ms);
-        const int pre_roll_ms = verify ? kWakeCheckPreRollMs : std::clamp(ordinary_ms, 0, kWakeHistoryMs);
+        const int pre_roll_ms = verify ? kWakeCheckPreRollMs
+                                       : std::clamp(state_.wake_pre_roll_ms, 0, kWakeHistoryMs);
         const auto retained = mic_ring_.KeepFrom(
             wake.capture_position, pre_roll_ms * kSamplesPerMs * channels);
         if (verify) {
@@ -470,7 +470,8 @@ void Satellite::OpenStreamToHa(const std::string& wake_word_phrase, const Pendin
         if (mic_ring_.ChannelCount() == 2) req.set_wake_word_audio_bytes2(wake_audio_bytes);
         req.set_wake_word_probability(wake.prob);
     }
-    const float gain = lva::audio::HaAudioGain(state_.preferences, mic_ring_, playback_at_wake);
+    const float gain = lva::audio::HaAudioGain(
+        state_.ha_audio_gain, mic_ring_, playback_at_wake, state_.preferences.speech_boost_db);
     req.mutable_audio_settings()->set_volume_multiplier(gain);
     if (!state_.broadcast(lva::proto::kIdVoiceAssistantRequest, req)) {
         LVA_LOGW(kTag, "HA voice pipeline request was not delivered");
@@ -641,7 +642,8 @@ void Satellite::BeginListening() {
     pipeline_active_    = true;
     ::VoiceAssistantRequest req;
     req.set_start(true);
-    const float gain = lva::audio::HaAudioGain(state_.preferences, mic_ring_, PlaybackActive());
+    const float gain = lva::audio::HaAudioGain(
+        state_.ha_audio_gain, mic_ring_, PlaybackActive(), state_.preferences.speech_boost_db);
     req.mutable_audio_settings()->set_volume_multiplier(gain);
     if (!active_wake_phrase_.empty()) {
         req.set_wake_word_phrase(active_wake_phrase_);
@@ -1268,14 +1270,14 @@ lva::audio::WakeMode Satellite::CurrentWakeMode() const {
 
 void Satellite::RefreshWakeCutoffs() {
     wake_mode_ = CurrentWakeMode();
-    lva::audio::ApplyWakeCutoffs(engine_, shadow_engine_, state_.preferences, wake_mode_);
+    lva::audio::ApplyWakeCutoffs(engine_, shadow_engine_, state_.preferences, state_.wake_cutoffs, wake_mode_);
 }
 
 void Satellite::OnLoopTick() {
     const auto mode = CurrentWakeMode();
     if (mode != wake_mode_) {
         wake_mode_ = mode;
-        lva::audio::ApplyWakeCutoffs(engine_, shadow_engine_, state_.preferences, mode);
+        lva::audio::ApplyWakeCutoffs(engine_, shadow_engine_, state_.preferences, state_.wake_cutoffs, mode);
     }
     if (question_answer_at_ != std::chrono::steady_clock::time_point{} &&
         std::chrono::steady_clock::now() >= question_answer_at_) FinishSpeech(true);

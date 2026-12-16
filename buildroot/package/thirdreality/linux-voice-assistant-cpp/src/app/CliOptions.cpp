@@ -4,11 +4,65 @@
 #include <getopt.h>
 
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <string_view>
 
 namespace lva::app {
 namespace {
+using audio::WakeCutoffs;
+using Detector = WakeCutoffs::Detector;
+
+struct CutoffOption {
+    const char* name;
+    Detector WakeCutoffs::*detector;
+    std::optional<float> Detector::*field;
+};
+
+constexpr CutoffOption kCutoffOptions[] = {
+    {"playback_wake_word_1_cutoff", &WakeCutoffs::wake_1, &Detector::playback},
+    {"playback_wake_word_2_cutoff", &WakeCutoffs::wake_2, &Detector::playback},
+    {"playback_stop_word_cutoff", &WakeCutoffs::stop, &Detector::playback},
+    {"verified_wake_word_1_cutoff", &WakeCutoffs::wake_1, &Detector::verified},
+    {"verified_wake_word_2_cutoff", &WakeCutoffs::wake_2, &Detector::verified},
+    {"tts_wake_word_1_cutoff", &WakeCutoffs::wake_1, &Detector::tts},
+    {"tts_wake_word_2_cutoff", &WakeCutoffs::wake_2, &Detector::tts},
+    {"tts_stop_word_cutoff", &WakeCutoffs::stop, &Detector::tts},
+    {"linear_playback_wake_word_1_cutoff", &WakeCutoffs::wake_1, &Detector::linear_playback},
+    {"linear_playback_wake_word_2_cutoff", &WakeCutoffs::wake_2, &Detector::linear_playback},
+    {"linear_playback_stop_word_cutoff", &WakeCutoffs::stop, &Detector::linear_playback},
+    {"linear_tts_wake_word_1_cutoff", &WakeCutoffs::wake_1, &Detector::linear_tts},
+    {"linear_tts_wake_word_2_cutoff", &WakeCutoffs::wake_2, &Detector::linear_tts},
+    {"linear_tts_stop_word_cutoff", &WakeCutoffs::stop, &Detector::linear_tts},
+};
+
+bool ParseRange(const char* text, double minimum, double maximum, float& value) {
+    char* end = nullptr;
+    errno = 0;
+    const double parsed = std::strtod(text, &end);
+    if (errno == ERANGE || end == text || *end != '\0' || !std::isfinite(parsed) ||
+        parsed < minimum || parsed > maximum) return false;
+    value = static_cast<float>(parsed);
+    return true;
+}
+
+bool ParseWakeCutoff(const char* arg, WakeCutoffs& cutoffs) {
+    const std::string_view setting(arg);
+    const auto equals = setting.find('=');
+    if (equals == std::string_view::npos) return false;
+    float value;
+    if (!ParseRange(arg + equals + 1, 0.0, 1.0, value)) return false;
+    for (const auto& option : kCutoffOptions) {
+        if (setting.substr(0, equals) != option.name) continue;
+        auto& field = (cutoffs.*option.detector).*option.field;
+        if (value == 0) field.reset();
+        else field = value;
+        return true;
+    }
+    return false;
+}
+
 void PrintUsage(const char* argv0) {
     std::printf(
         "Usage: %s [options]\n"
@@ -16,13 +70,20 @@ void PrintUsage(const char* argv0) {
         "Options:\n"
         "  --name <name>            Device name advertised to HA\n"
         "  --port <port>            TCP port to listen on (default: 6053)\n"
+        "  --enable-sendspin        Start Sendspin even if previously disabled in HA\n"
+        "  --disable-sendspin       Disable Sendspin (default: on unless previously disabled)\n"
+        "                           Last flag wins; neither flag changes saved settings.\n"
         "  --host <addr>            Bind address (default: 0.0.0.0)\n"
         "  --preferences-file <p>   JSON file for persisted prefs\n"
         "                           (default: /data/conf/sound.json)\n"
         "  --wakeword-type <type>   micro|open (default: micro); selects model directory\n"
         "  --wakeword-models <ids>  Comma-separated model IDs (default: okay_nabu)\n"
+        "  --wake-cutoff <key=value>  Override a wake/stop threshold, 0-1 (0 = automatic)\n"
+        "                           Repeat for multiple keys; last value per key wins.\n"
         "  --wake-pre-roll-ms <ms>  HA audio before wake detection, 0-2000\n"
-        "                           (default: 200; longer includes the wake phrase)\n"
+        "                           (default: 400; longer includes the wake phrase)\n"
+        "  --ha-audio-multiplier <n|auto>  HA input gain, 0.5-2.0 (default: 1.0)\n"
+        "  --ha-auto-gain-limit <n>        Limit for auto gain, 1.0-2.0 (default: 1.5)\n"
         "  --audio-device <dev>     PulseAudio device name\n"
         "  --capture-backend <b>    Capture backend: alsa|pulse (default: alsa)\n"
         "                           alsa enables hardware-loopback AEC.\n"
@@ -67,21 +128,29 @@ void PrintUsage(const char* argv0) {
         "                           /usr/share/thirdreality/log/lva.log\n"
         "  --help                   Show this help and exit\n",
         argv0);
+    std::printf("\nKeys for --wake-cutoff (example: --wake-cutoff playback_wake_word_1_cutoff=0.61):\n");
+    for (const auto& option : kCutoffOptions) std::printf("  %s\n", option.name);
 }
 
 }  // namespace
 
 bool ParseCli(int argc, char** argv, CliOptions& out) {
-    enum { kAfeTestCaptureDir = 256, kAfeTestCaptureSeconds, kSttDumpDir };
+    enum { kAfeTestCaptureDir = 256, kAfeTestCaptureSeconds, kSttDumpDir,
+           kHaAudioMultiplier, kHaAutoGainLimit, kWakeCutoff, kEnableSendspin, kDisableSendspin };
     static const struct option long_options[] = {
         {"name", required_argument, nullptr, 'n'},
+        {"enable-sendspin", no_argument, nullptr, kEnableSendspin},
+        {"disable-sendspin", no_argument, nullptr, kDisableSendspin},
         {"port", required_argument, nullptr, 'p'},
         {"host", required_argument, nullptr, 'H'},
         {"preferences-file", required_argument, nullptr, 'f'},
         {"audio-device", required_argument, nullptr, 'a'},
         {"wakeword-type", required_argument, nullptr, 'w'},
         {"wakeword-models", required_argument, nullptr, 'm'},
+        {"wake-cutoff", required_argument, nullptr, kWakeCutoff},
         {"wake-pre-roll-ms", required_argument, nullptr, 'P'},
+        {"ha-audio-multiplier", required_argument, nullptr, kHaAudioMultiplier},
+        {"ha-auto-gain-limit", required_argument, nullptr, kHaAutoGainLimit},
         {"capture-backend", required_argument, nullptr, 'B'},
         {"capture-alsa-device", required_argument, nullptr, 'A'},
         {"capture-mic-channel", required_argument, nullptr, 'M'},
@@ -109,6 +178,10 @@ bool ParseCli(int argc, char** argv, CliOptions& out) {
     int c;
     while ((c = ::getopt_long(argc, argv, "", long_options, nullptr)) != -1) {
         switch (c) {
+            case kEnableSendspin:
+            case kDisableSendspin:
+                out.sendspin_enabled = c == kEnableSendspin;
+                break;
             case 'n':
                 out.device_name = optarg;
                 break;
@@ -141,6 +214,31 @@ bool ParseCli(int argc, char** argv, CliOptions& out) {
                 out.wake_pre_roll_ms = static_cast<int>(v);
                 break;
             }
+            case kWakeCutoff:
+                if (!ParseWakeCutoff(optarg, out.wake_cutoffs)) {
+                    std::fprintf(stderr, "Invalid --wake-cutoff: %s (see --help for keys and range)\n", optarg);
+                    return false;
+                }
+                break;
+            case kHaAudioMultiplier: {
+                if (std::string_view(optarg) == "auto") {
+                    out.ha_audio_gain.multiplier.reset();
+                    break;
+                }
+                float gain;
+                if (!ParseRange(optarg, 0.5, 2.0, gain)) {
+                    std::fprintf(stderr, "Invalid --ha-audio-multiplier: %s\n", optarg);
+                    return false;
+                }
+                out.ha_audio_gain.multiplier = gain;
+                break;
+            }
+            case kHaAutoGainLimit:
+                if (!ParseRange(optarg, 1.0, 2.0, out.ha_audio_gain.auto_limit)) {
+                    std::fprintf(stderr, "Invalid --ha-auto-gain-limit: %s\n", optarg);
+                    return false;
+                }
+                break;
             case 'B':
                 out.capture_backend = optarg;
                 break;
