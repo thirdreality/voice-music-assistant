@@ -188,8 +188,8 @@ void SuppressSendspinResidual(rtc::ArrayView<std::int16_t> mic,
 
 WebRtcProcessor::CaptureResult WebRtcProcessor::ProcessCapture(
     rtc::ArrayView<std::int16_t> mic, rtc::ArrayView<std::int16_t> wake,
-    rtc::ArrayView<const std::int16_t> render, rtc::ArrayView<std::int16_t> linear, bool render_hold,
-    int speech_boost_db) {
+    rtc::ArrayView<const std::int16_t> render, rtc::ArrayView<std::int16_t> linear,
+    CaptureOptions options) {
     CaptureResult result;
     if (wake.size() != mic.size() || (!render.empty() && render.size() != mic.size())) {
         LVA_LOGE(kTag, "capture, wake and render sample counts differ");
@@ -202,8 +202,9 @@ WebRtcProcessor::CaptureResult WebRtcProcessor::ProcessCapture(
         std::lock_guard<std::mutex> lk(apm_mutex_);
         const auto sources = playback_sources_.load(std::memory_order_relaxed);
         const bool playback = sources != 0;
-        result.playback_active = playback || render_hold;
-        ReconcileGateLocked(playback);
+        result.playback_active = playback || options.render_hold || options.chime_cleaned;
+        // Running AEC3 again on the cleaned cue can erase near-end speech.
+        ReconcileGateLocked(playback && !options.chime_cleaned);
         result.apm_ok = ProcessApmLocked(mic, render);
         if (result.apm_ok && echo_on_applied_) {
             result.linear_valid = ReadLinearOutputLocked(linear);
@@ -214,7 +215,7 @@ WebRtcProcessor::CaptureResult WebRtcProcessor::ProcessCapture(
     std::copy(mic.begin(), mic.end(), wake.begin());
     if (suppress_residual) SuppressSendspinResidual(mic, render);
     result.wake_gain = wake_gain_.Process(wake.data(), wake.size(), result.playback_active);
-    speech_gain_.SetSpeechBoostDb(speech_boost_db);
+    speech_gain_.SetSpeechBoostDb(options.speech_boost_db);
     result.speech_gain = speech_gain_.Process(mic.data(), mic.size(), result.playback_active);
     return result;
 }

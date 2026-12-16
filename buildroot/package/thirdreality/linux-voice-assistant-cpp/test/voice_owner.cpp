@@ -1,5 +1,4 @@
 #include "entities/DiagnosticSensor.h"
-#include "entities/SendspinSwitchEntity.h"
 #include "entities/ThinkingSoundEntity.h"
 #include "protocol/ApiServer.h"
 #include "protocol/proto_ids.h"
@@ -161,8 +160,6 @@ static void CheckSwitchDefaults() {
     state::ServerState state;
     using Sound = entities::ThinkingSoundEntity;
     Sound thinking(1, state), wake(2, state, Sound::Cue::Wake);
-    entities::SendspinSwitchEntity sendspin(3, [&] { return state.preferences.sendspin_enabled; },
-                                           [&](bool enabled) { state.preferences.sendspin_enabled = enabled; });
     auto check = [](entities::Entity& entity, const char* id, bool disabled, bool enabled) {
         ::ListEntitiesSwitchResponse info;
         ::SwitchStateResponse value;
@@ -178,11 +175,8 @@ static void CheckSwitchDefaults() {
     };
     check(thinking, "thinking_sound", true, false);
     check(wake, "wake_sound", false, true);
-    check(sendspin, "sendspin", true, true);
     state.preferences.thinking_sound = 1;
-    state.preferences.sendspin_enabled = false;
     check(thinking, "thinking_sound", true, true);
-    check(sendspin, "sendspin", true, false);
 }
 
 int main() {

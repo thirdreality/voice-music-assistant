@@ -66,11 +66,18 @@ class AudioCapture {
     void AddWakeTap(PcmRingBuffer& ring);
 
     // Linear-AEC output; only while AEC is active.
+    bool SupportsLinearWake() const {
+        if (opts_.backend != Backend::kAlsa || opts_.ref_channels[0] < 0) return false;
+        return !opts_.afe || (opts_.afe->has_reference && opts_.afe->linear_wake);
+    }
     void AddLinearWakeTap(PcmRingBuffer& ring);
 
     void SetProcessor(WebRtcProcessor* processor);
     void SetSpeechBoostDb(int db) { speech_boost_db_.store(db, std::memory_order_relaxed); }
     void SetAfeNoiseLevel(int noise);
+    // Publish a single player snapshot for the next capture frame.
+    enum class Playback { kIdle, kPlaying, kWakeChime };
+    void SetPlayback(Playback playback) { playback_.store(playback, std::memory_order_relaxed); }
     void SetMicMuted(bool muted);
 
     bool Start();
@@ -113,6 +120,7 @@ class AudioCapture {
     std::unique_ptr<tr_afe::Frontend> frontend_;
     std::unique_ptr<AfeTestCapture> test_capture_;
     std::atomic<int> speech_boost_db_{0};
+    std::atomic<Playback> playback_{Playback::kIdle};
     std::atomic<int> afe_noise_{0};
     // Odd epochs are muted. Each edge invalidates both in-flight samples and
     // the backend's queued input, even if two edges occur between reads.

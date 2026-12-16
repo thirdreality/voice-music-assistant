@@ -72,6 +72,7 @@ class Application {
     void StartVoice();
     void StartWakeDetection();
     void RegisterRuntime();
+    void UpdateCapturePlayback();
     void OnPeriodicTick();
     bool HandleControl(const std::string& command);
     void BindPreferenceEffects();

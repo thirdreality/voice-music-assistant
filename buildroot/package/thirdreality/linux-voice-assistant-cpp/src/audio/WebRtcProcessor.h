@@ -38,14 +38,18 @@ class WebRtcProcessor {
 
     // Sendspin playback; either source keeps AEC on.
     void SetExternalFarEndActive(bool active);
+    struct CaptureOptions {
+        int speech_boost_db = 0;
+        bool render_hold = false;    // Hold gain across gaps in offline replay.
+        bool chime_cleaned = false;  // Cue already handled by WakeChimeAec.
+    };
+
     // Capture thread. The wake tap precedes Sendspin residual suppression.
-    // render_hold approximates the playback state between nonzero reference
-    // frames during offline replay. It restrains gain without enabling AEC.
     CaptureResult ProcessCapture(rtc::ArrayView<std::int16_t> mic,
                                  rtc::ArrayView<std::int16_t> wake,
-                                 rtc::ArrayView<const std::int16_t> render = {},
-                                 rtc::ArrayView<std::int16_t> linear = {},
-                                 bool render_hold = false, int speech_boost_db = 0);
+                                 rtc::ArrayView<const std::int16_t> render,
+                                 rtc::ArrayView<std::int16_t> linear,
+                                 CaptureOptions options);
     void ResetCaptureGain() noexcept;
 
     // steady_clock ns until which the shadow detector is suppressed while

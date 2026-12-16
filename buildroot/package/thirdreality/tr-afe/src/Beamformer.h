@@ -2,6 +2,7 @@
 
 #include <array>
 #include <complex>
+#include <optional>
 
 #include "tr_afe/Frontend.h"
 
@@ -14,13 +15,14 @@ public:
     explicit Beamformer(SpatialMode mode);
     void Reset();
     bool Process(const FloatFrame& primary, const FloatFrame& secondary,
-                 bool freeze, bool pair_usable, bool primary_usable,
-                 FloatFrame& beam, FloatFrame& reference);
+                 Diagnostics& state,
+                 FloatFrame& beam, FloatFrame& reference, FloatFrame* speech = nullptr);
 
 private:
     static constexpr int kFftSize = 512;
     static constexpr int kHop = static_cast<int>(kFrameSamples);
-    static constexpr int kWindowSize = 3 * kHop;
+    static constexpr int kWindowFrames = 3;
+    static constexpr int kWindowSize = kWindowFrames * kHop;
     static constexpr int kBins = kFftSize / 2 + 1;
     static constexpr int kFirstVoiceBin = 10;
     static constexpr int kLastVoiceBin = 128;
@@ -41,7 +43,19 @@ private:
     static Weights Solve(const Covariance& noise, const Covariance& target, float& confidence);
     void Transform(Spectrum& spectrum, bool inverse) const;
     void ResetStatistics();
+    Covariance BinCovariance(int bin) const;
     void Learn();
+    void UpdateSpectrum(bool pair_usable, Learning learning);
+    float UpdateCoherence(bool pair_usable, int lag);
+    bool FilterBackground();
+    std::optional<int> EstimateLag() const;
+    int UpdateLag();
+    float Secondary(int i) const;
+
+    // Search up to 0.25 ms either side of the calibrated alignment.
+    static constexpr int kMaxLag = 4;
+    std::array<float, kMaxLag> secondary_tail_{};
+    int lag_ = 0, candidate_lag_ = 0, confirmations_ = 0, lag_hold_ = 0;
 
     SpatialMode mode_;
     std::array<float, kWindowSize> window_{};
@@ -56,10 +70,16 @@ private:
     std::array<Covariance, kBins> noise_{}, fast_{}, target_{};
     std::array<Weights, kBins> weights_{};
     int noise_frames_ = 0;
+    int quiet_frames_ = 0;
     int loud_frames_ = 0;
     bool ready_ = false;
+    bool directional_ = false;
     bool had_pair_ = false;
-    float mix_ = 0.f;
+    float weak_mix_ = 0.f;
+    float sum_mix_ = 0.f;
+    float mvdr_mix_ = 0.f;
+    int coherent_frames_ = 0;
+    int clean_frames_ = 0;
     float reference_mix_ = 0.f;
 };
 

@@ -13,6 +13,7 @@
 
 #include "audio/AfeTestCapture.h"
 #include "audio/PcmRingBuffer.h"
+#include "audio/WakeChimeAec.h"
 #include "audio/WebRtcProcessor.h"
 #include "util/Log.h"
 
@@ -411,7 +412,7 @@ void AudioCapture::ThreadLoopPulse(std::uint64_t epoch) {
         if (epoch & 1u) continue;
         if (paired) std::copy(chunk.begin(), chunk.end(), raw.begin());
         const auto processed = processor_->ProcessCapture(
-            chunk, wake, {}, {}, false, speech_boost_db_.load(std::memory_order_relaxed));
+            chunk, wake, {}, {}, {.speech_boost_db = speech_boost_db_.load(std::memory_order_relaxed)});
         g_speaker_playing.store(processed.playback_active, std::memory_order_relaxed);
         std::lock_guard<std::mutex> publish(publication_mutex_);
         if (mic_epoch_.load(std::memory_order_acquire) != epoch) continue;
@@ -457,6 +458,8 @@ void AudioCapture::ThreadLoopAlsa(std::uint64_t epoch) {
     const unsigned mic_ch   = opts_.mic_channel;
     bool reset_frontend = true;
     bool frontend_failed = false;
+    WakeChimeAec chime_aec;
+    bool cleaning_chime = false;
 
     snd_pcm_t* pcm = static_cast<snd_pcm_t*>(alsa_handle_);
     if (test_capture_ && !test_take_started_) {
@@ -531,6 +534,14 @@ void AudioCapture::ThreadLoopAlsa(std::uint64_t epoch) {
         }
 
         const bool gap_before = reset_frontend;
+        const auto playback = playback_.load(std::memory_order_relaxed);
+        const bool isolated_cue = playback == Playback::kWakeChime && have_ref &&
+                                  period == WakeChimeAec::kFrame;
+        const bool chime = chime_aec.BeginFrame(isolated_cue, reset_frontend);
+        if (chime != cleaning_chime) {
+            cleaning_chime = chime;
+            LVA_LOGD(kTag, "wake chime AEC %s", chime ? "started" : "ended");
+        }
         const int boost_db = speech_boost_db_.load(std::memory_order_relaxed);
         const int noise_level = afe_noise_.load(std::memory_order_relaxed);
         if (frontend_) {
@@ -540,9 +551,14 @@ void AudioCapture::ThreadLoopAlsa(std::uint64_t epoch) {
                 secondary[i] = il[i * nch + (1 - mic_ch)];
                 loopback[i] = ref[i];
             }
+            if (chime) {
+                chime_aec.Subtract(loopback.data(), primary.data(), secondary.data());
+                loopback.fill(0);  // Do not suppress the same echo twice.
+            }
             tr_afe::Output output;
             if ((reset_frontend && !frontend_->Reset()) ||
-                !frontend_->Process(primary, secondary, loopback, noise_level, output, boost_db)) {
+                !frontend_->Process(primary, secondary, loopback, noise_level, output, boost_db,
+                                    playback != Playback::kIdle)) {
                 if (!frontend_failed) LVA_LOGW(kTag, "dual-mic AFE failed; resetting stream");
                 frontend_failed = true;
                 reset_frontend = true;
@@ -553,13 +569,24 @@ void AudioCapture::ThreadLoopAlsa(std::uint64_t epoch) {
             g_speaker_playing.store(output.playback_active, std::memory_order_relaxed);
             std::lock_guard<std::mutex> publish(publication_mutex_);
             if (mic_epoch_.load(std::memory_order_acquire) != epoch) continue;
+            // HA can select the unprocessed channel for STT. Follow Auto's
+            // debounced mic failover there too, keeping raw PCM bit-exact.
+            const bool use_secondary = opts_.afe->mode == tr_afe::SpatialMode::kAuto &&
+                                       !output.diagnostics.primary_ok && output.diagnostics.secondary_ok;
+            if (use_secondary) {
+                for (std::size_t i = 0; i < period; ++i) mic[i] = il[i * nch + (1 - mic_ch)];
+            }
             const auto capture = PublishSpeech(output.speech.data(), mic.data(), period);
             for (PcmRingBuffer* tap : wake_taps_) tap->Write(output.wake.data(), period, capture);
+            // Write silence during convergence and gaps in playback to keep
+            // detector history aligned and prevent joining unrelated syllables.
+            for (auto* tap : linear_wake_taps_)
+                tap->Write(output.linear_wake.data(), period, capture);
             if (record_test_frame) {
                 test_capture_->Append(il.data(), output.wake.data(), output.speech.data(),
                                       output.reference_mic.data(), noise_level,
                                       output.wake_gain, output.speech_gain, gap_before,
-                                      output.playback_active, output.spatial_active);
+                                      output.playback_active, output.spatial_active, output.diagnostics);
             }
             continue;
         }
@@ -567,8 +594,9 @@ void AudioCapture::ThreadLoopAlsa(std::uint64_t epoch) {
         if (reset_frontend) processor_->ResetCaptureGain();
         reset_frontend = false;
         if (paired) std::copy(mic.begin(), mic.end(), raw.begin());
+        if (chime) chime_aec.Subtract(ref.data(), mic.data());
         const auto processed = processor_->ProcessCapture(
-            mic, wake, render, linear, false, boost_db);
+            mic, wake, render, linear, {.speech_boost_db = boost_db, .chime_cleaned = chime});
         g_speaker_playing.store(processed.playback_active, std::memory_order_relaxed);
         std::lock_guard<std::mutex> publish(publication_mutex_);
         if (mic_epoch_.load(std::memory_order_acquire) != epoch) continue;

@@ -9,7 +9,7 @@ namespace tr_afe {
 // controller and keep their history on the capture thread.
 class GainControl {
 public:
-    enum class Target { kWake, kSpeech };
+    enum class Target { kWake, kSpeech, kFarFieldSpeech, kAutoWake };
 
     explicit GainControl(Target target) noexcept;
     // Capture thread only. Boost is gated by speech detection and playback.
@@ -32,12 +32,14 @@ private:
         float voice_gain_floor;
     };
 
+    float SpeechBoost(bool speech, bool playback_active) const noexcept;
     float Update(float rms, float peak, bool playback_active) noexcept;
     template <typename Sample>
     void ProcessBlock(const Sample* input, std::size_t length, float input_scale,
                       bool playback_active, std::int16_t* output) noexcept;
 
     Profile profile_;
+    Target target_;
     std::array<float, 8> noise_blocks_{};
     std::size_t noise_index_ = 0;
     unsigned noise_frames_ = 0;

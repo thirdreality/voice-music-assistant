@@ -100,7 +100,7 @@ bool Application::SetupAudio() {
         cap_opts.alsa_device = cli.capture_alsa_device;
         cap_opts.alsa_channels = 4;
         cap_opts.mic_channel = static_cast<unsigned>(std::max(0, cli.capture_mic_channel));
-        cap_opts.frames_per_read = 160;  // one WebRTC frame
+        cap_opts.frames_per_read = tr_afe::kFrameSamples;  // one WebRTC frame
         cap_opts.test_capture_dir = cli.afe_test_capture_dir;
         cap_opts.test_capture_seconds = cli.afe_test_capture_seconds;
         // "a,b" / "a" / "" / "none"
@@ -114,15 +114,12 @@ bool Application::SetupAudio() {
             return false;
         }
         cap_opts.ref_channels = refs;
-        if (cli.capture_afe != "legacy") {
+        if (const auto mode = audio::ParseSpatialMode(cli.capture_afe)) {
             if (cli.capture_mic_channel < 0 || cli.capture_mic_channel > 1) {
                 LVA_LOGE(kTag, "dual-mic AFE needs --capture-mic-channel 0 or 1");
                 return false;
             }
-            cap_opts.afe.emplace();
-            cap_opts.afe->mode = cli.capture_afe == "mvdr"
-                                     ? tr_afe::SpatialMode::kMvdr : tr_afe::SpatialMode::kDelaySum;
-            cap_opts.afe->has_reference = refs[0] >= 0;
+            cap_opts.afe = audio::DefaultAfeConfig(*mode, refs[0] >= 0);
             if (!cli.afe_config.empty()) {
                 try {
                     lva::audio::LoadAfeCalibration(cli.afe_config, *cap_opts.afe);
@@ -144,7 +141,7 @@ bool Application::SetupAudio() {
 
     audio_capture = std::make_unique<lva::audio::AudioCapture>(cap_opts, *satellite_ring);
     audio_capture->AddWakeTap(*wake_ring);
-    if (!cap_opts.afe) audio_capture->AddLinearWakeTap(*linear_wake_ring);
+    if (audio_capture->SupportsLinearWake()) audio_capture->AddLinearWakeTap(*linear_wake_ring);
     if (local_stt_ring) audio_capture->AddTap(*local_stt_ring);
 
     // Missing noise settings need saving even if their default value is unchanged.
@@ -156,8 +153,10 @@ bool Application::SetupAudio() {
     }
 
     const bool aec_enabled = use_alsa_backend && (cap_opts.ref_channels[0] >= 0);
-    LVA_LOGI(kTag, "capture backend=%s afe=%s aec=%s", use_alsa_backend ? "alsa" : "pulse",
-             cli.capture_afe.c_str(), aec_enabled ? "enabled" : "disabled");
+    LVA_LOGI(kTag, "capture backend=%s afe=%s aec=%s linear_wake=%s",
+             use_alsa_backend ? "alsa" : "pulse", cli.capture_afe.c_str(),
+             aec_enabled ? "enabled" : "disabled",
+             audio_capture->SupportsLinearWake() ? "enabled" : "disabled");
 
     audio_capture->SetSpeechBoostDb(state.preferences.speech_boost_db);
     audio_capture->SetAfeNoiseLevel(state.preferences.mic_noise_suppression);

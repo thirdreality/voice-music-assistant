@@ -4,6 +4,7 @@
 
 #include "app/Application.h"
 #include "app/Signals.h"
+#include "audio/AudioCapture.h"
 #include "audio/MicroWakeWord.h"
 #include "audio/OpenWakeWord.h"
 #include "audio/OpenWakeWordFeatures.h"
@@ -25,7 +26,7 @@ void Application::LoadWakeModels() {
 
     linear_wakeword_engine = std::make_unique<lva::audio::WakeWordEngine>(
         *linear_wake_ring, lva::audio::WakeWordEngine::Source::kLinearAec);
-    auto* shadow = webrtc_processor ? linear_wakeword_engine.get() : nullptr;
+    auto* shadow = audio_capture->SupportsLinearWake() ? linear_wakeword_engine.get() : nullptr;
     auto& prefs = state.preferences;
     const auto previous = prefs;
     std::vector<std::string> ids;
@@ -49,7 +50,8 @@ void Application::LoadWakeModels() {
         engine.AddModel(std::move(stop));
     };
     install_stop(*wakeword_engine, false);
-    if (shadow) install_stop(*shadow, true);
+    // The dual-mic linear tap is for wake only.
+    if (shadow && webrtc_processor) install_stop(*shadow, true);
     if (prefs.stop_word_sensitivity)
         lva::audio::SetWakeCutoff("stop", *prefs.stop_word_sensitivity, *wakeword_engine, shadow);
 

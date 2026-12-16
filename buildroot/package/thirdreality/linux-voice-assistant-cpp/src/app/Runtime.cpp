@@ -33,6 +33,25 @@ namespace {
 constexpr const char* kTag = "main";
 }
 
+void Application::UpdateCapturePlayback() {
+    using audio::PlayerState;
+    using Playback = audio::AudioCapture::Playback;
+    const auto music = music_player->State();
+    const auto foreground = announce_player->State();
+    const bool sendspin = sendspin_active && sendspin_hub && sendspin_hub->IsActive();
+    const auto active = [](PlayerState state) {
+        return state == PlayerState::kLoading || state == PlayerState::kPlaying;
+    };
+
+    // Arm before the first rendered frame. Mixed playback still needs full AEC.
+    if (satellite->WakeSoundPending() && active(foreground) && !active(music) && !sendspin) {
+        audio_capture->SetPlayback(Playback::kWakeChime);
+    } else {
+        const bool playing = sendspin || music == PlayerState::kPlaying || foreground == PlayerState::kPlaying;
+        audio_capture->SetPlayback(playing ? Playback::kPlaying : Playback::kIdle);
+    }
+}
+
 void Application::OnPeriodicTick() {
     // RegisterRuntime asserts these dependencies before registering the tick.
     // Shutdown removes event dispatch before releasing any of them.
@@ -40,6 +59,7 @@ void Application::OnPeriodicTick() {
         stt_model_downloader->RequestCancelAutomatic();
     music_player->PollDrain();
     announce_player->PollDrain();
+    UpdateCapturePlayback();
     if (audio_capture->Interrupted()) {
         wakeword_engine->DiscardCaptureHistory();
         linear_wakeword_engine->DiscardCaptureHistory();

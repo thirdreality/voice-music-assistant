@@ -1,5 +1,6 @@
 #include "app/CliOptions.h"
 #include "app/Defaults.h"
+#include "audio/AfeConfig.h"
 
 #include <getopt.h>
 
@@ -93,9 +94,9 @@ void PrintUsage(const char* argv0) {
         "                           stream (default: 0)\n"
         "  --capture-ref-channels   Comma-separated 0-based ref channels;\n"
         "                           empty/none disables AEC. (default: 2,3)\n"
-        "  --capture-afe <mode>     legacy|delay-sum|mvdr (default: legacy)\n"
-        "                           Dual-mic modes require ALSA.\n"
-        "  --afe-config <path>     Optional calibration JSON for dual-mic AFE\n"
+        "  --capture-afe <mode>     auto|legacy|delay-sum|mvdr (default: auto on dual-mic ALSA)\n"
+        "                           PulseAudio and alternate channel layouts default to legacy.\n"
+        "  --afe-config <path>      Optional dual-mic JSON. Auto enables linear_wake with AEC.\n"
         "  --afe-test-capture-dir <new-dir>\n"
         "                           Save one ALSA QA take (raw, wake, speech, secondary PCM).\n"
         "  --afe-test-capture-seconds <n>\n"
@@ -175,6 +176,7 @@ bool ParseCli(int argc, char** argv, CliOptions& out) {
     };
 
     bool capture_seconds_set = false;
+    bool explicit_afe = false;
     int c;
     while ((c = ::getopt_long(argc, argv, "", long_options, nullptr)) != -1) {
         switch (c) {
@@ -259,9 +261,9 @@ bool ParseCli(int argc, char** argv, CliOptions& out) {
                 out.capture_ref_channels = optarg;
                 break;
             case 'F':
+                explicit_afe = true;
                 out.capture_afe = optarg;
-                if (out.capture_afe != "legacy" && out.capture_afe != "delay-sum" &&
-                    out.capture_afe != "mvdr") {
+                if (out.capture_afe != "legacy" && !audio::ParseSpatialMode(out.capture_afe)) {
                     std::fprintf(stderr, "Invalid --capture-afe: %s\n", optarg);
                     return false;
                 }
@@ -360,12 +362,18 @@ bool ParseCli(int argc, char** argv, CliOptions& out) {
                 return false;
         }
     }
+    // Older launchers could select PulseAudio or repurpose mic 0/1 as
+    // loopback without an AFE flag. Resolve the default after all arguments.
+    if (!explicit_afe && (out.capture_backend == "pulse" || out.capture_mic_channel > 1 ||
+                          out.capture_ref_channels.find_first_of("01") != std::string::npos)) {
+        out.capture_afe = "legacy";
+    }
     if (out.capture_afe != "legacy" && out.capture_backend != "alsa") {
         std::fputs("Dual-mic AFE requires --capture-backend alsa\n", stderr);
         return false;
     }
     if (out.capture_afe == "legacy" && !out.afe_config.empty()) {
-        std::fputs("--afe-config requires --capture-afe delay-sum or mvdr\n", stderr);
+        std::fputs("--afe-config requires --capture-afe delay-sum, mvdr or auto\n", stderr);
         return false;
     }
     if (capture_seconds_set && out.afe_test_capture_dir.empty()) {

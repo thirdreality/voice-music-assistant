@@ -1,6 +1,7 @@
 #include <utility>
 
 #include "app/Application.h"
+#include "audio/AudioCapture.h"
 #include "audio/LibMpvPlayer.h"
 #include "audio/MicroWakeWord.h"
 #include "audio/PcmRingBuffer.h"
@@ -36,7 +37,10 @@ void Application::StartVoice() {
     media_player_entity->SetVoiceActions({
         .owns_announcement = [this] { return satellite->OwnsAnnouncePlayback(); },
         .prepare_announcement = [this] { satellite->PrepareForMediaAnnouncement(); },
-        .foreground_playing = [this](bool active) { satellite->SetForegroundPlaying(active); },
+        .foreground_playing = [this](bool active) {
+            satellite->SetForegroundPlaying(active);
+            UpdateCapturePlayback();
+        },
     });
     state.handle_voice_message = [this](std::uint32_t id,
                                         const ::google::protobuf::MessageLite& message) {
@@ -75,7 +79,7 @@ void Application::StartVoice() {
     LVA_LOGI(kTag, "voice backend=%s", use_local_voice ? "local" :
              (state.RequestedVoiceBackend() == "ha" ? "ha" : "waiting for local STT"));
 
-    satellite->SetShadowWakeEngine(webrtc_processor ? linear_wakeword_engine.get() : nullptr);
+    satellite->SetShadowWakeEngine(audio_capture->SupportsLinearWake() ? linear_wakeword_engine.get() : nullptr);
 
 
     state.on_voice_unsubscribed = [this] { satellite->OnVoiceUnsubscribed(); };

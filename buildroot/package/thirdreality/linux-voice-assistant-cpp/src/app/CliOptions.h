@@ -28,7 +28,7 @@ struct CliOptions {
     std::string capture_alsa_device = "hw:0,4";
     int capture_mic_channel = 0;
     std::string capture_ref_channels = "2,3";
-    std::string capture_afe = "legacy";
+    std::string capture_afe = "auto";
     std::filesystem::path afe_config;
     std::filesystem::path afe_test_capture_dir;
     unsigned afe_test_capture_seconds = 60;

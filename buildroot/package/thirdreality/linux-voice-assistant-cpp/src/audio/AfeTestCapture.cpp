@@ -10,6 +10,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "audio/AfeConfig.h"
 #include "util/Log.h"
 
 namespace lva::audio {
@@ -17,6 +18,19 @@ namespace {
 
 constexpr const char* kTag = "afe-test";
 constexpr std::size_t kFramesPerSecond = tr_afe::kSampleRate / tr_afe::kFrameSamples;
+
+const char* LearningName(tr_afe::Learning learning) {
+    using tr_afe::Learning;
+    switch (learning) {
+        case Learning::Target: return "target";
+        case Learning::Playback: return "playback_hold";
+        case Learning::Echo: return "echo_only";
+        case Learning::DoubleTalk: return "near_end_guard";
+        case Learning::BadPair: return "bad_pair";
+        case Learning::Fixed: return "fixed";
+    }
+    return "unknown";
+}
 
 template <typename Array>
 void WritePcm(std::ofstream& file, const Array& samples) {
@@ -74,7 +88,8 @@ bool AfeTestCapture::WantsFrame() {
 void AfeTestCapture::Append(const std::int16_t* raw, const std::int16_t* wake,
                            const std::int16_t* speech, const std::int16_t* secondary,
                            int noise_level, float wake_gain, float speech_gain,
-                           bool gap_before, int playback_active, int spatial_active) {
+                           bool gap_before, int playback_active, int spatial_active,
+                           tr_afe::Diagnostics diagnostics) {
     if (!WantsFrame()) return;
 
     auto& frame = frames_[count_++];
@@ -87,6 +102,7 @@ void AfeTestCapture::Append(const std::int16_t* raw, const std::int16_t* wake,
     frame.gap_before = gap_before;
     frame.playback_active = playback_active;
     frame.spatial_active = spatial_active;
+    frame.diagnostics = diagnostics;
     frame.noise_level = noise_level;
     frame.wake_gain = wake_gain;
     frame.speech_gain = speech_gain;
@@ -118,17 +134,28 @@ void AfeTestCapture::WriteTake() const {
     auto secondary = open("secondary.pcm");
     auto timeline = open("frames.csv");
     timeline << "frame,elapsed_ms,gap_before,playback_active,spatial_active,secondary_valid,"
-                "noise_level,wake_gain,speech_gain\n";
+                "noise_level,wake_gain,speech_gain,primary_ok,secondary_ok,render_active,weights_ready,"
+                "warmup_frames,sum_mix,mvdr_mix,learning,erle_db,linear_valid,player_active\n";
     for (std::size_t i = 0; i < count_; ++i) {
         const auto& frame = frames_[i];
         WritePcm(raw, frame.raw);
         WritePcm(wake, frame.wake);
         WritePcm(speech, frame.speech);
         WritePcm(secondary, frame.secondary);
+        const auto& d = frame.diagnostics;
         timeline << i << ',' << frame.elapsed_ms << ',' << frame.gap_before << ','
                  << frame.playback_active << ',' << frame.spatial_active << ','
                  << frame.secondary_valid << ',' << frame.noise_level << ','
-                 << frame.wake_gain << ',' << frame.speech_gain << '\n';
+                 << frame.wake_gain << ',' << frame.speech_gain;
+        if (settings_.frontend) {
+            timeline << ',' << d.primary_ok << ',' << d.secondary_ok << ',' << d.render_active
+                     << ',' << d.weights_ready << ',' << d.warmup_frames << ',' << d.sum_mix
+                     << ',' << d.mvdr_mix << ',' << LearningName(d.learning)
+                     << ',' << d.erle_db << ',' << d.linear_valid << ',' << d.player_active;
+        } else {
+            timeline << ",,,,,,,,,,,";
+        }
+        timeline << '\n';
     }
     raw.close();
     wake.close();
@@ -140,7 +167,7 @@ void AfeTestCapture::WriteTake() const {
     nlohmann::json manifest = {
         {"schema", 2},
         {"gain_control", "automatic"},
-        {"mode", !frontend ? "legacy" : frontend->mode == tr_afe::SpatialMode::kMvdr ? "mvdr" : "delay-sum"},
+        {"mode", frontend ? SpatialModeName(frontend->mode) : "legacy"},
         {"device", settings_.device},
         {"format", "S16_LE"},
         {"sample_rate", tr_afe::kSampleRate},
@@ -158,6 +185,8 @@ void AfeTestCapture::WriteTake() const {
             {"secondary_gain_db", frontend->secondary_gain_db},
             {"secondary_delay_samples", frontend->secondary_delay_samples},
             {"invert_secondary", frontend->invert_secondary},
+            {"continuous_reference", frontend->continuous_reference},
+            {"linear_wake", frontend->linear_wake},
             {"reference_gate", frontend->reference_gate},
             {"stream_delay_ms", frontend->stream_delay_ms},
         };

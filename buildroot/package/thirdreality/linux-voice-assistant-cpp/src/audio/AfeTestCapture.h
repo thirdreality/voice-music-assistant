@@ -39,7 +39,8 @@ public:
     bool WantsFrame();
     void Append(const std::int16_t* raw, const std::int16_t* wake, const std::int16_t* speech,
                 const std::int16_t* secondary, int noise_level, float wake_gain,
-                float speech_gain, bool gap_before, int playback_active, int spatial_active);
+                float speech_gain, bool gap_before, int playback_active, int spatial_active,
+                tr_afe::Diagnostics diagnostics = {});
     void Seal();
 
 private:
@@ -53,6 +54,7 @@ private:
         bool secondary_valid;
         int playback_active;
         int spatial_active;
+        tr_afe::Diagnostics diagnostics;
     };
 
     void WriteTake() const;

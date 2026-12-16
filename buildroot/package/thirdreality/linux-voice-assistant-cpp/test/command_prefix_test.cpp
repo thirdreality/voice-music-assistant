@@ -10,9 +10,12 @@
 #include "state/ServerState.h"
 #include "api.pb.h"
 #include <chrono>
+#include <cstdint>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 using namespace lva;
 
@@ -32,13 +35,12 @@ public:
     void SetStateChangedCallback(StateChangedCallback) override {}
 };
 
-static void CheckHaPrefix(bool verify, bool play_music, int override_ms = -1, int setting_ms = -1,
-                          bool sound = true) {
+static void CheckHaPrefix(bool verify, bool play_music,
+                          std::optional<int> override_ms = std::nullopt, bool sound = true) {
     state::ServerState state;
     state.preferences.wake_sound = sound;
     Require(state.wake_pre_roll_ms == app::CliOptions{}.wake_pre_roll_ms, "inconsistent pre-roll defaults");
-    if (override_ms >= 0) state.wake_pre_roll_ms = override_ms;
-    if (setting_ms >= 0) state.preferences.ha_command_pre_roll_ms = setting_ms;
+    if (override_ms) state.wake_pre_roll_ms = *override_ms;
     audio::PcmRingBuffer mic(64000, audio::PcmRingBuffer::Channels::kStereo), wake(16000);
     audio::WakeWordEngine engine(wake);
     Player announce, music;
@@ -90,13 +92,12 @@ static void CheckHaPrefix(bool verify, bool play_music, int override_ms = -1, in
     Require(!speech.empty(), "missing first packet while chime is pending");
     for (int i=0; i<20; ++i) sat.OnLoopTick();
     // A fast command can start 300 ms before the model reports a wake.
-    if (override_ms < 0) {
+    if (!override_ms) {
         constexpr std::size_t command_start = marker - 300 * 16;
         Require(speech.size() >= (pcm.size() / 2 - command_start) * sizeof(std::int16_t),
                 "default pre-roll clipped a command before wake detection");
     }
-    const int ordinary = setting_ms >= 0 ? setting_ms : state.wake_pre_roll_ms;
-    const std::size_t history = verify && !play_music ? 24000 : ordinary * 16;
+    const std::size_t history = verify && !play_music ? 24000 : state.wake_pre_roll_ms * 16;
     Require(prefix == (verify && !play_music ? history * 2 : 0), "prefix length");
     std::string expected_speech, expected_raw;
     for (std::size_t f=marker-history; f<pcm.size()/2; ++f) {
@@ -145,7 +146,9 @@ static void CheckLocalPrefix(bool chime_ok, bool sound = true) {
     stt.Start();
     for (int i=0; !stt.Ready() && i<200; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     Require(stt.Ready(), "STT not ready");
-    sat.EnableLocalVoice({.stt=&stt});
+    satellite::LocalVoiceConfig local;
+    local.stt = &stt;
+    sat.EnableLocalVoice(local);
     sat.OnWakeDetected("fixture", .9f);
     sat.OnLoopTick();
     Require(bool(announce.pending) == sound, "unexpected local wake sound");
@@ -159,17 +162,18 @@ static void CheckLocalPrefix(bool chime_ok, bool sound = true) {
 static void CheckAutoGain() {
     using Ring = audio::PcmRingBuffer;
     Ring ring(6400, Ring::Channels::kStereo);
-    state::Preferences prefs;
-    prefs.ha_audio_gain_mode = "Auto";
-    auto check = [&](int level, int raw, bool stationary, float expected) {
+    audio::HaAudioGainConfig config;
+    Require(config.multiplier == 1.f && config.auto_limit == 1.5f, "default HA gain");
+    config.multiplier.reset();
+    auto check = [&](int level, int raw, bool stationary, float expected, int boost_db = 0) {
         std::vector<std::int16_t> input(6400 * 2);
         for (int i = 0; i < 6400; ++i) {
             if (stationary || i >= 1600) input[2*i] = (i % 2 ? -level : level);
             input[2*i + 1] = raw;
         }
         Require(ring.Write(input.data(), input.size()) == input.size(), "test input");
-        Require(audio::HaAudioGain(prefs, ring, false) == expected, "auto gain selection");
-        Require(audio::HaAudioGain(prefs, ring, true) == 1, "amplified playback");
+        Require(audio::HaAudioGain(config, ring, false, boost_db) == expected, "auto gain selection");
+        Require(audio::HaAudioGain(config, ring, true, boost_db) == 1, "amplified playback");
         std::vector<std::int16_t> output(input.size());
         Require(ring.Read(output.data(), output.size()) == output.size() && input == output,
                 "gain analysis consumed or changed PCM");
@@ -180,25 +184,26 @@ static void CheckAutoGain() {
     check(1000, 500, false, 1.5);
     check(1000, -32768, false, 1);
     check(10000, 50, false, 1);
-    prefs.ha_auto_gain_limit = 1.25;
+    config.auto_limit = 1.25f;
     check(1000, 500, false, 1.25);
-    prefs.speech_boost_db = 6;
-    check(1000, 500, false, 1);
-    Require(audio::HaAudioGain(prefs, ring, false) == 1.f, "empty buffer");
+    check(1000, 500, false, 1, 6);
+    Require(audio::HaAudioGain(config, ring, false, 0) == 1.f, "empty buffer");
+    config.multiplier = 0.75f;
+    check(1000, 500, false, 0.75f, 6);
 }
 
 int main() {
     CheckAutoGain();
-    CheckHaPrefix(false, false, 200, 700);
-    CheckHaPrefix(true, false, 200, 700);
+    CheckHaPrefix(false, false, 700);
+    CheckHaPrefix(true, false, 700);
     CheckHaPrefix(false, false);
     CheckHaPrefix(true, false);
     CheckHaPrefix(true, true);
     CheckHaPrefix(false, false, 0);
     CheckHaPrefix(false, false, 200);
     CheckHaPrefix(true, false, 0);
-    CheckHaPrefix(false, false, -1, -1, false);
-    CheckHaPrefix(true, false, -1, -1, false);
+    CheckHaPrefix(false, false, std::nullopt, false);
+    CheckHaPrefix(true, false, std::nullopt, false);
     CheckLocalPrefix(true, false);
     CheckLocalPrefix(false);
     CheckLocalPrefix(true);

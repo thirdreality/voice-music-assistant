@@ -56,6 +56,7 @@ class Satellite {
 
     void OnTapPressed();
     void SetForegroundPlaying(bool active);
+    bool WakeSoundPending() const { return wake_sound_pending_.load(std::memory_order_acquire); }
     bool AbortSpeechIfSpeaking();
     void PrepareForMediaAnnouncement();
     bool OwnsAnnouncePlayback() const;

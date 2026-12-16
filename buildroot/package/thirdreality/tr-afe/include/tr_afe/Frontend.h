@@ -11,7 +11,7 @@ inline constexpr int kSampleRate = 16000;
 inline constexpr std::size_t kFrameSamples = 160;
 using PcmFrame = std::array<std::int16_t, kFrameSamples>;
 
-enum class SpatialMode { kDelaySum, kMvdr };
+enum class SpatialMode { kDelaySum, kMvdr, kAuto };
 
 struct Config {
     SpatialMode mode = SpatialMode::kMvdr;
@@ -21,13 +21,35 @@ struct Config {
     float secondary_gain_db = 0.f;
     float secondary_delay_samples = 0.f;  // Positive delays the secondary microphone.
     bool invert_secondary = false;
+    bool continuous_reference = false;
+    bool linear_wake = false;
     bool Valid() const noexcept;
+};
+
+// Target permits normal learning. During playback only Echo permits a
+// background update. DoubleTalk is a conservative guard, not a speech VAD.
+enum class Learning { Target, Playback, Echo, DoubleTalk, BadPair, Fixed };
+
+struct Diagnostics {
+    bool primary_ok = false;
+    bool secondary_ok = false;
+    bool player_active = false;  // Playback reported by the player.
+    bool render_active = false;  // Signal detected on the loopback.
+    bool weights_ready = false;
+    bool linear_valid = false;
+    int warmup_frames = 0;
+    float sum_mix = 0.f;
+    float mvdr_mix = 0.f;
+    float erle_db = 0.f;
+    Learning learning = Learning::Fixed;
 };
 
 struct Output {
     PcmFrame wake{};
     PcmFrame speech{};
-    PcmFrame reference_mic{};  // Time-aligned B path for diagnostics.
+    PcmFrame reference_mic{};  // Aligned fallback microphone for diagnostics.
+    PcmFrame linear_wake{};
+    Diagnostics diagnostics{};
     bool playback_active = false;
     bool spatial_active = false;
     float wake_gain = 1.f;
@@ -48,7 +70,8 @@ public:
     bool Reset();
     // noise_level is 0 for off, 1..4 for the WebRTC suppression levels.
     bool Process(const PcmFrame& primary, const PcmFrame& secondary, const PcmFrame& render,
-                 int noise_level, Output& output, int speech_boost_db = 0);
+                 int noise_level, Output& output, int speech_boost_db = 0,
+                 bool player_active = false);
 
 private:
     class Impl;

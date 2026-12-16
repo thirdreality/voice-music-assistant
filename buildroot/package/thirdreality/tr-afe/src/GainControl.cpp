@@ -21,9 +21,10 @@ float RmsFromDbfs(float dbfs) {
 }  // namespace
 
 GainControl::GainControl(Target target) noexcept
-    : profile_(target == Target::kWake
+    : profile_(target == Target::kWake || target == Target::kAutoWake
                    ? Profile{2.6f, 4.f, RmsFromDbfs(-50), RmsFromDbfs(-72), RmsFromDbfs(-66), 0.5f}
-                   : Profile{48.f, 64.f, RmsFromDbfs(-32), RmsFromDbfs(-60), RmsFromDbfs(-52), 0.f}) {
+                   : Profile{48.f, 64.f, RmsFromDbfs(-32), RmsFromDbfs(-60), RmsFromDbfs(-52), 0.f}),
+      target_(target) {
     Reset();
 }
 
@@ -45,6 +46,18 @@ void GainControl::Reset() noexcept {
     speech_rms_ = 0.f;
     gain_ = profile_.starting_gain;
     unboosted_gain_ = applied_gain_ = gain_;
+}
+
+float GainControl::SpeechBoost(bool speech, bool playback_active) const noexcept {
+    // Always use the unboosted ramp on playback, even on the first frame.
+    if (boost_warmup_ || playback_active || !speech) return 1.f;
+    if (target_ != Target::kFarFieldSpeech || boost_db_ != 0) return speech_boost_;
+
+    // Automatic far-field compensation must not stack with manual boost.
+    const float predicted = std::max(speech_rms_, kMinVoiceRms) * gain_;
+    const float room = RmsFromDbfs(-28.f) / predicted;
+    const float noise_limit = RmsFromDbfs(-44.f) / (noise_rms_ * gain_);
+    return std::clamp(std::min(room, noise_limit), 1.f, 4.f);
 }
 
 float GainControl::Update(float rms, float peak, bool playback_active) noexcept {
@@ -80,9 +93,15 @@ float GainControl::Update(float rms, float peak, bool playback_active) noexcept 
     // Limit attenuation to 6 dB when the command follows the wake word. The noise
     // ceiling and peak limiter still take precedence, even during speech.
     const float floor = speech && !playback_active ? profile_.voice_gain_floor : 0.f;
-    const float desired = speech
-        ? std::max(floor, profile_.speech_rms / std::max(speech_rms_, kMinVoiceRms))
-        : profile_.starting_gain;
+    float desired = profile_.starting_gain;
+    if (speech) {
+        // microWakeWord normalizes its features. Allow 6 dB more room before
+        // compressing syllables on the idle Auto beam. Keep the same gain
+        // cap for very weak speech and the original noise and peak limits.
+        const float level = target_ == Target::kAutoWake && !playback_active
+            ? 2.f * profile_.speech_rms : profile_.speech_rms;
+        desired = std::max(floor, level / std::max(speech_rms_, kMinVoiceRms));
+    }
     float target = std::clamp(std::min(desired, noise_ceiling / noise_rms_),
                               0.25f, profile_.max_gain);
     // During playback, allow recovery to the idle limit without speech boost.
@@ -99,12 +118,12 @@ float GainControl::Update(float rms, float peak, bool playback_active) noexcept 
     if (boost_warmup_) --boost_warmup_;
     const float base_start = std::min(unboosted_gain_, limit);
     unboosted_gain_ = std::min({gain_, limit, base_start + 0.1f * gain_});
-    if (boost_db_ == 0 || boost_warmup_ || !speech || playback_active) {
-        // Playback starts with the exact unboosted ramp, including its first frame.
+    const float boost = SpeechBoost(speech, playback_active);
+    if (boost == 1.f) {
         applied_gain_ = unboosted_gain_;
         return base_start;
     }
-    const float output_gain = gain_ * speech_boost_;
+    const float output_gain = gain_ * boost;
     const float start = std::min(applied_gain_, limit);
     applied_gain_ = std::min({output_gain, limit, start + 0.1f * output_gain});
     return start;
