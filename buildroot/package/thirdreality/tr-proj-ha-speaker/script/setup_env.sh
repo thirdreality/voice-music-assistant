@@ -50,9 +50,17 @@ if [ "$CURRENT_MAC" != "$MAC_ADDRESS" ] || [ "$CURRENT_NAME" != "$DEVICE_NAME" ]
 fi
 
 # head -c 38400 /dev/zero | aplay -D softvol -t raw -f S32_LE -c2 -r48000 > /dev/null 2>&1
-# Set the board capture reference level. AFE owns dynamic microphone gain.
-if ! amixer cset name='PDM Gain' 30% > /dev/null 2>&1; then
+# Only a loopback linked to the PDM device uses the mixer setting.
+# Older device trees reset the gain to zero on every capture open.
+# Index 12 shifts the PDM coefficient by one bit. Compensate the
+# measured 2x amplitude in floating point (20 * log10(2) dB).
+PDM_GAIN_INDEX=12
+PDM_CONFIG=/run/tr-pdm.json
+rm -f "$PDM_CONFIG"
+if ! amixer cset name='PDM Gain' "$PDM_GAIN_INDEX" > /dev/null 2>&1; then
     echo "Warning: failed to set the PDM capture reference level"
+elif [ -e /proc/device-tree/soc/audiobus@0xff642000/loopback@0/mic-src ]; then
+    printf '%s\n' '{"capture_gain_db":6.0206}' > "$PDM_CONFIG"
 fi
 # set volume
 if jq -e '.media_muted == true' "$SOUND_CONF" >/dev/null 2>&1; then

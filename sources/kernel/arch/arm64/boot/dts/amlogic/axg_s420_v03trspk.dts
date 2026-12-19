@@ -721,6 +721,7 @@
 		 * 4: pdmin;
 		 */
 		datain_src = <4>;
+		mic-src = <&pdm>;
 		datain_chnum = <2>;
 		datain_chmask = <0x3>;
 		/* config which data pin for loopback */
