@@ -23,9 +23,7 @@ constexpr const char* kTag = "main";
 }
 
 void Application::PrepareSpeechModel() {
-    // The backend is fixed for the life of the process; switching it from
-    // HA restarts LVA. The STT tap must be registered before capture starts.
-    const std::string wanted_backend = state.preferences.voice_backend.value_or(cli.voice_backend);
+    // Set the policy before capture starts, even if the local model is still missing.
     state.default_voice_backend = cli.voice_backend;
     const bool stt_model_is_default = (cli.stt_model == kSttModelPath);
     if (stt_model_is_default) {
@@ -37,13 +35,10 @@ void Application::PrepareSpeechModel() {
                 .sha256 = kSttModelSha256,
             },
             state.network_policy);
+        // Prefetch independently of voice routing, service discovery and HA clients.
+        stt_model_downloader->UpdateAutomatic();
     }
-    // Restoring a preference is an automatic request. HA-only users never
-    // prefetch a speech model; a new explicit selection can download once.
-    if (IsLocalBackend(wanted_backend) && stt_model_downloader) {
-        stt_model_downloader->Start();
-    }
-    use_local_voice = (IsLocalBackend(wanted_backend));
+    use_local_voice = IsLocalBackend(state.RequestedVoiceBackend());
     if (use_local_voice && !SttModelReady()) {
         LVA_LOGW(kTag,
                  "local STT model %s not found; local wake input is unavailable%s",
@@ -87,7 +82,6 @@ bool Application::SetupAudio() {
     satellite_ring = std::make_unique<lva::audio::PcmRingBuffer>(
         16'000 * 4, lva::audio::PcmRingBuffer::Channels::kStereo);
 
-    PrepareSpeechModel();
     if (!cli.stt_dump_dir.empty() && !use_local_voice) {
         LVA_LOGE(kTag, "--stt-dump-dir requires the selected local voice backend and an installed STT model");
         return false;
@@ -120,14 +114,17 @@ bool Application::SetupAudio() {
                 return false;
             }
             cap_opts.afe = audio::DefaultAfeConfig(*mode, refs[0] >= 0);
-            if (!cli.afe_config.empty()) {
-                try {
-                    lva::audio::LoadAfeCalibration(cli.afe_config, *cap_opts.afe);
-                } catch (const std::exception& error) {
-                    LVA_LOGE(kTag, "AFE calibration: %s", error.what());
-                    return false;
-                }
+            try {
+                constexpr auto board_calibration = "/run/tr-pdm.json";
+                if (cap_opts.alsa_device == "hw:0,4" && std::filesystem::exists(board_calibration))
+                    audio::LoadAfeCalibration(board_calibration, *cap_opts.afe);
+                if (!cli.afe_config.empty())
+                    audio::LoadAfeCalibration(cli.afe_config, *cap_opts.afe);
+            } catch (const std::exception& error) {
+                LVA_LOGE(kTag, "AFE calibration: %s", error.what());
+                return false;
             }
+            LVA_LOGD(kTag, "AFE capture gain %.1f dB", cap_opts.afe->capture_gain_db);
         }
     } else if (cli.capture_backend == "pulse") {
         cap_opts.backend = lva::audio::AudioCapture::Backend::kPulse;

@@ -1,8 +1,10 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -27,8 +29,9 @@ class WhisperStt final : public ISpeechToText {
         int   min_speech_ms        = 150;
         int   trailing_silence_ms  = 800;
         int   no_speech_timeout_ms = 5000;
-        // Keep audio from the VAD guard and the soft sounds before detection.
-        int   pre_roll_ms          = 900;
+        // Keep audio from soft consonants before VAD confirmation without
+        // pulling the preceding wake word into the decoder window.
+        int   pre_roll_ms          = 300;
         // The wake chime tail must not start speech detection.
         int   ignore_head_ms       = 600;
     };
@@ -40,6 +43,11 @@ class WhisperStt final : public ISpeechToText {
     void Stop() override;
     void AcceptWaveform(const std::int16_t* pcm, std::size_t n) override;
     void InputFinished() override;
+    // Already segmented by Assist. Never apply local cue or endpoint detection.
+    static constexpr std::size_t kMaxExternalSamples = 13 * 16000;
+    bool DecodeExternal(const std::vector<std::int16_t>& pcm, std::atomic<bool>& cancelled,
+                        bool playing, std::string& result,
+                        std::span<const std::int16_t> raw = {});
     std::string Result() const override { return text_; }
     bool IsFinal() const override { return final_; }
     void Reset() override;
@@ -60,7 +68,13 @@ class WhisperStt final : public ISpeechToText {
 
     void ProfileBackground(float rms);
     const VoiceActivity& SelectActivity() const;
-    void Transcribe();
+    bool DecodeClip(std::span<const std::int16_t> pcm, std::span<const float> rms,
+                    std::atomic<bool>& cancelled, bool playing, std::string& result,
+                    bool allow_retry = false, std::span<const std::int16_t> raw = {});
+    bool Transcribe(const VoiceActivity* external = nullptr,
+                    std::atomic<bool>* cancelled = nullptr, bool playing = false,
+                    bool allow_retry = false, std::span<const std::int16_t> raw = {},
+                    std::span<const std::int16_t> pcm = {});
 
     Config           config_;
     const float      speech_rms_;

@@ -11,6 +11,7 @@
 
 #include "app/Signals.h"
 #include "audio/AudioCapture.h"
+#include "audio/SpeechEngineManager.h"
 #include "audio/LibMpvPlayer.h"
 #include "audio/PcmRingBuffer.h"
 #include "audio/WakeWordEngine.h"
@@ -19,7 +20,6 @@
 #include "entities/MediaPlayerEntity.h"
 #include "entities/MuteSwitchEntity.h"
 #include "entities/NetworkSwitchEntity.h"
-#include "entities/SelectEntity.h"
 #include "entities/UpdateEntity.h"
 #include "protocol/ApiServer.h"
 #include "satellite/LocalStt.h"
@@ -91,6 +91,7 @@ Application::~Application() { Shutdown(); }
 int Application::Run() {
     try {
         if (!InitializeState()) return 1;
+        PrepareSpeechModel();
         if (!SetupAudio()) return 2;
         RegisterEntities();
         if (!StartApi()) return 1;
@@ -117,6 +118,7 @@ void Application::Shutdown() {
     // while their objects are alive, including on partial startup failure.
     SetSignalServer(nullptr);
     SetSignalWakeEngine(nullptr);
+    wyoming_server.reset();
     if (server) server->Stop();
     server.reset();
     control_listener.reset();
@@ -154,7 +156,6 @@ void Application::Shutdown() {
     state.entities.clear();
     media_player_entity = nullptr;
     mute_switch_entity = nullptr;
-    backend_select_ptr = nullptr;
     update_entity_ptr = nullptr;
     network_switch_ptr = nullptr;
     home_button_entity = nullptr;

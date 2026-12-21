@@ -3,6 +3,7 @@
 #include "audio/AfeConfig.h"
 
 #include <getopt.h>
+#include <arpa/inet.h>
 
 #include <cerrno>
 #include <cmath>
@@ -71,6 +72,13 @@ void PrintUsage(const char* argv0) {
         "Options:\n"
         "  --name <name>            Device name advertised to HA\n"
         "  --port <port>            TCP port to listen on (default: 6053)\n"
+        "  --disable-wyoming        Disable shared STT and TTS servers and discovery\n"
+        "  --wyoming-stt / --wyoming-tts  Limit sharing to selected engines (default: both)\n"
+        "  --wyoming-stt-port <n>   Wyoming STT port (10301)\n"
+        "  --wyoming-tts-port <n>   Wyoming TTS port (10201)\n"
+        "  --wyoming-bind <IPv4>    Listen address (default: 0.0.0.0)\n"
+        "  --wyoming-allow-host <IPv4>  Restrict to this host instead of the HA voice client\n"
+        "  --wyoming-idle-unload <seconds>  Release idle models after 1-86400 s (120)\n"
         "  --enable-sendspin        Start Sendspin even if previously disabled in HA\n"
         "  --disable-sendspin       Disable Sendspin (default: on unless previously disabled)\n"
         "                           Last flag wins; neither flag changes saved settings.\n"
@@ -108,7 +116,7 @@ void PrintUsage(const char* argv0) {
         "  --voice-backend <b>      ha|local. ha sends voice commands and answers\n"
         "                           to HA Assist (default). local runs STT and TTS\n"
         "                           on-device and sends text for intent handling.\n"
-        "                           Speech Processing overrides this default.\n"
+        "                           A saved voice_backend overrides this default.\n"
         "  --stt-model <path>       whisper.cpp ggml model for local STT\n"
         "                           (default: downloaded to /data/models/stt/\n"
         "                           ggml-tiny.en-q5_1.bin; a custom path is\n"
@@ -137,9 +145,18 @@ void PrintUsage(const char* argv0) {
 
 bool ParseCli(int argc, char** argv, CliOptions& out) {
     enum { kAfeTestCaptureDir = 256, kAfeTestCaptureSeconds, kSttDumpDir,
-           kHaAudioMultiplier, kHaAutoGainLimit, kWakeCutoff, kEnableSendspin, kDisableSendspin };
+           kHaAudioMultiplier, kHaAutoGainLimit, kWakeCutoff, kEnableSendspin, kDisableSendspin,
+           kDisableWyoming, kShareStt, kShareTts, kSttPort, kTtsPort, kBind, kAllow, kUnload };
     static const struct option long_options[] = {
         {"name", required_argument, nullptr, 'n'},
+        {"disable-wyoming", no_argument, nullptr, kDisableWyoming},
+        {"wyoming-stt", no_argument, nullptr, kShareStt},
+        {"wyoming-tts", no_argument, nullptr, kShareTts},
+        {"wyoming-stt-port", required_argument, nullptr, kSttPort},
+        {"wyoming-tts-port", required_argument, nullptr, kTtsPort},
+        {"wyoming-bind", required_argument, nullptr, kBind},
+        {"wyoming-allow-host", required_argument, nullptr, kAllow},
+        {"wyoming-idle-unload", required_argument, nullptr, kUnload},
         {"enable-sendspin", no_argument, nullptr, kEnableSendspin},
         {"disable-sendspin", no_argument, nullptr, kDisableSendspin},
         {"port", required_argument, nullptr, 'p'},
@@ -177,9 +194,36 @@ bool ParseCli(int argc, char** argv, CliOptions& out) {
 
     bool capture_seconds_set = false;
     bool explicit_afe = false;
+    bool disable_wyoming = false;
+    bool wyoming_port_set = false;
     int c;
     while ((c = ::getopt_long(argc, argv, "", long_options, nullptr)) != -1) {
         switch (c) {
+            case kDisableWyoming: disable_wyoming = true; break;
+            case kShareStt: out.wyoming.stt = true; break;
+            case kShareTts: out.wyoming.tts = true; break;
+            case kBind:
+            case kAllow: {
+                in_addr addr{};
+                if (inet_pton(AF_INET, optarg, &addr) != 1 ||
+                    (c == kAllow && addr.s_addr == INADDR_ANY)) return false;
+                (c == kBind ? out.wyoming.bind : out.wyoming.allow_host) = optarg;
+                break;
+            }
+            case kSttPort:
+            case kTtsPort:
+            case kUnload: {
+                char* end = nullptr;
+                const auto value = std::strtol(optarg, &end, 10);
+                if (*end || value < 1 || value > (c == kUnload ? 86400 : 65535)) return false;
+                if (c == kUnload) out.wyoming.idle_seconds = static_cast<int>(value);
+                else {
+                    wyoming_port_set = true;
+                    auto& port = c == kSttPort ? out.wyoming.stt_port : out.wyoming.tts_port;
+                    port = static_cast<std::uint16_t>(value);
+                }
+                break;
+            }
             case kEnableSendspin:
             case kDisableSendspin:
                 out.sendspin_enabled = c == kEnableSendspin;
@@ -361,6 +405,20 @@ bool ParseCli(int argc, char** argv, CliOptions& out) {
                 PrintUsage(argv[0]);
                 return false;
         }
+    }
+    // Explicit Wyoming settings must not conflict with the ESPHome API.
+    if ((wyoming_port_set || out.wyoming.stt || out.wyoming.tts) &&
+        (out.wyoming.stt_port == out.wyoming.tts_port ||
+         out.wyoming.stt_port == out.port || out.wyoming.tts_port == out.port)) {
+        std::fputs("Wyoming and API ports must be distinct\n", stderr);
+        return false;
+    }
+    if (disable_wyoming) {
+        out.wyoming.stt = out.wyoming.tts = false;
+    } else if (!out.wyoming.stt && !out.wyoming.tts) {
+        // On upgrade a custom ESPHome port takes precedence over a shared service.
+        out.wyoming.stt = out.wyoming.stt_port != out.port;
+        out.wyoming.tts = out.wyoming.tts_port != out.port;
     }
     // Older launchers could select PulseAudio or repurpose mic 0/1 as
     // loopback without an AFE flag. Resolve the default after all arguments.

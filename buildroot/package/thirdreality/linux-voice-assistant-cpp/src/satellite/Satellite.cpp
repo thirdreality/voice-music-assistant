@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "app/Defaults.h"
 #include "audio/AudioCapture.h"
 #include "audio/ExternalWakeWord.h"
 #include "audio/HaAudioGain.h"
@@ -17,6 +18,7 @@
 #include "audio/MicroWakeWord.h"
 #include "audio/OpenWakeWord.h"
 #include "audio/PcmRingBuffer.h"
+#include "audio/WakePrefix.h"
 #include "audio/WakeWordEngine.h"
 #include "audio/WakeWordScanner.h"
 #include "protocol/MessageRegistry.h"
@@ -43,6 +45,46 @@ constexpr auto kHaWakeCooldown = std::chrono::seconds(2);
 static_assert(std::chrono::milliseconds(kWakeHistoryMs) >= kHaWakeCooldown);
 constexpr int kWakeCheckPreRollMs = 1500;
 constexpr auto kWakeCheckTimeout = std::chrono::seconds(4);
+
+// Only shorten a trailing wake syllable that has already faded before
+// detection. Never wait for later audio or move the detector's timestamp.
+int CommandPreRollMs(const audio::PcmRingBuffer& ring) {
+    constexpr int full = app::kDefaultWakePreRollMs;
+    constexpr int block_ms = 20;
+    constexpr int frames = block_ms * kSamplesPerMs;
+    constexpr int blocks = full / block_ms;
+    constexpr int pause = 100 / block_ms;
+    std::array<std::int16_t, frames * 2> pcm;
+    std::array<float, blocks> power;
+    const auto channels = ring.ChannelCount();
+    const auto stride = frames * channels;
+    for (int i = 0; i < blocks; ++i) {
+        if (ring.Peek(pcm.data(), stride, i * stride) != stride) return full;
+        float sum = 0;
+        for (std::size_t j = 0; j < stride; j += channels) {
+            const float x = pcm[j];
+            sum += x * x;
+        }
+        power[i] = sum / frames;
+    }
+
+    // Require a strong onset at the left edge and at least 20 dB of
+    // decay. A separate onset, even before detection, may be a command.
+    const float peak = *std::max_element(power.begin(), power.end());
+    const float quiet = std::min(96.f * 96.f, peak * 0.01f);
+    if (peak < 320.f * 320.f || power[0] < peak * 0.04f) return full;
+    int last = 0;
+    for (int i = 1; i < blocks; ++i) {
+        if (power[i] <= quiet) continue;
+        if (i - last > 2 || (i >= blocks / 2 && power[i] >= peak * 0.25f)) return full;
+        last = i;
+    }
+    const int gap = blocks - last - 1;
+    if (last < 3 || gap < pause) return full;
+    // Start inside the quiet interval. Leave at least 60 ms before
+    // detection plus every sample already queued after the marker.
+    return (gap - 2) * block_ms;
+}
 
 constexpr double kDuckFactor = 0.2;
 
@@ -364,10 +406,28 @@ void Satellite::StartPipeline(const PendingWake& wake) {
         const auto channels = mic_ring_.ChannelCount();
         // The verified prefix describes the actual detector boundary. Never
         // shorten it to compensate for a server-side STT trim.
-        const int pre_roll_ms = verify ? kWakeCheckPreRollMs
-                                       : std::clamp(state_.wake_pre_roll_ms, 0, kWakeHistoryMs);
-        const auto retained = mic_ring_.KeepFrom(
+        int pre_roll_ms = verify ? kWakeCheckPreRollMs
+                                 : std::clamp(state_.wake_pre_roll_ms, 0, kWakeHistoryMs);
+        auto retained = mic_ring_.KeepFrom(
             wake.capture_position, pre_roll_ms * kSamplesPerMs * channels);
+        if (!verify && !playback_at_wake && wake.aligned_capture_position &&
+            !wake.model_id.empty() && pre_roll_ms == app::kDefaultWakePreRollMs &&
+            retained.pre_roll_samples == pre_roll_ms * kSamplesPerMs * channels) {
+            const int adjusted = CommandPreRollMs(mic_ring_);
+            if (adjusted < pre_roll_ms) {
+                pre_roll_ms = adjusted;
+                retained = mic_ring_.KeepFrom(wake.capture_position, pre_roll_ms * kSamplesPerMs * channels);
+            }
+            if (wake_prefix_ && state_.preferences.wake_sound) {
+                constexpr auto samples = audio::WakePrefix::kSamples;
+                std::array<std::int16_t, samples * 2> head;
+                const auto count = samples * channels;
+                if (channels && channels <= 2 && mic_ring_.Peek(head.data(), count, 0) == count) {
+                    for (std::size_t i = 0; i < samples; ++i) head[i] = head[i * channels];
+                    wake_prefix_->Remember({head.data(), samples}, pre_roll_ms);
+                }
+            }
+        }
         if (verify) {
             wake_audio_bytes = static_cast<std::uint32_t>(
                 (retained.pre_roll_samples / channels) * sizeof(std::int16_t));
@@ -558,6 +618,7 @@ void Satellite::PumpAudioToHa() {
                                got * sizeof(std::int16_t));
         }
         if (state_.broadcast(lva::proto::kIdVoiceAssistantAudio, audio_msg)) {
+            if (wake_prefix_ && channels == 2) wake_prefix_->Append({chunk.data(), got});
             auto& metrics = state_.voice_diagnostics;
             // Measure only successfully queued input, before HA's multiplier.
             int enhanced_peak = 0, raw_peak = 0;
@@ -788,7 +849,9 @@ void Satellite::PlayAnnounce(const std::string& media_id,
                              const std::string& preannounce_media_id,
                              const std::string& text,
                              bool start_conversation) {
-    const bool synthesize = LocalVoiceEnabled() && local_.tts && !text.empty();
+    // HA may already have synthesized this announcement with our Wyoming voice.
+    const bool synthesize = LocalVoiceEnabled() && local_.tts && !text.empty() &&
+                            (!state_.sharing_tts || media_id.empty());
     if (!announce_player_ || (!synthesize && media_id.empty())) {
         if (state_.broadcast) {
             ::VoiceAssistantAnnounceFinished done;
@@ -1143,6 +1206,7 @@ void Satellite::OnVoiceEvent(
             break;
 
         case kEvtSttEnd:
+            if (wake_prefix_) wake_prefix_->Clear();
             if (!pipeline_active_ || speech_active_ || UseLocalInput()) break;
             ha_wait_deadline_ = {};
             ArmHaWatchdog(kHaEventTimeout);
@@ -1211,6 +1275,7 @@ void Satellite::OnVoiceEvent(
             break;
 
         case kEvtRunEnd:
+            if (wake_prefix_) wake_prefix_->Clear();
             ha_run_started_ = false;
             if (!pipeline_active_) {
                 LVA_LOGD(kTag, "ignoring RUN_END for an inactive pipeline");
@@ -1339,6 +1404,7 @@ void Satellite::OnLoopTick() {
     }
 
     CheckHaWatchdog();
+    if (wake_prefix_) wake_prefix_->Expire();
     UpdateMusicDucking();
     PumpAudioToHa();
 }
@@ -1378,6 +1444,7 @@ void Satellite::CheckHaWatchdog() {
 }
 
 void Satellite::ResetHaPipeline(const char* reason, bool notify_ha) {
+    if (wake_prefix_) wake_prefix_->Clear();
     ha_question_answer_ = false;
     DisarmHaWatchdog();
     StopAudioStreaming();
@@ -1478,6 +1545,7 @@ void Satellite::OnDisconnected() {
 }
 
 void Satellite::CancelMicrophoneInput() {
+    if (wake_prefix_) wake_prefix_->Clear();
     state_.voice_diagnostics.ClearTurn();
     const bool was_streaming = is_streaming_audio_.load(std::memory_order_relaxed);
     const bool was_waking = wake_sound_pending_.exchange(false, std::memory_order_acq_rel);

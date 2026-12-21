@@ -9,12 +9,12 @@
 #include <string>
 #include <thread>
 
-#include "audio/SanoTts.h"
+namespace lva::audio { class SpeechEngineManager; }
 
 namespace lva::satellite {
 
-// Main-thread API. The single worker owns all SanoTts calls, including
-// initialization, speed changes and shutdown. At most one pending job/result.
+// Main-thread API. The worker queues synthesis on the engine thread
+// and writes WAV files. At most one pending job/result.
 class LocalTts {
    public:
     struct Result {
@@ -22,7 +22,7 @@ class LocalTts {
         std::string path;  // Empty on failure. Caller owns a successful file.
     };
 
-    explicit LocalTts(lva::audio::SanoTts::Config config);
+    LocalTts(audio::SpeechEngineManager& engines, float speed);
     ~LocalTts();
     LocalTts(const LocalTts&) = delete;
     LocalTts& operator=(const LocalTts&) = delete;
@@ -53,7 +53,7 @@ class LocalTts {
     void DiscardResult();  // mutex_ held.
     void CancelLocked(bool timed_out);  // mutex_ held.
 
-    lva::audio::SanoTts::Config config_;
+    audio::SpeechEngineManager& engines_;
     std::thread thread_;
     mutable std::mutex mutex_;
     std::condition_variable changed_;

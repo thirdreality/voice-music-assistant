@@ -58,8 +58,8 @@ endef
 LINUX_VOICE_ASSISTANT_CPP_POST_INSTALL_TARGET_HOOKS += \
 	LINUX_VOICE_ASSISTANT_CPP_INSTALL_SOUNDS
 
-# TTS data for the local voice backend. The STT model is not installed: LVA
-# downloads it to /data/models/stt when the backend is first selected.
+# Amy ships with the firmware. Shared and local STT use the same Whisper
+# model downloaded to /data/models/stt when background access is allowed.
 define LINUX_VOICE_ASSISTANT_CPP_INSTALL_VOICE_MODELS
 	$(INSTALL) -d $(TARGET_DIR)/usr/share/thirdreality/tts
 	cp -rf $(LINUX_VOICE_ASSISTANT_CPP_PKGDIR)/models/tts/espeak-ng-data \

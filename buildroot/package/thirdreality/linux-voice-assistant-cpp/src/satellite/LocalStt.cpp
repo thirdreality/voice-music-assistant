@@ -181,6 +181,7 @@ void LocalStt::ThreadMain() {
         }
 
         if (!want_active) {
+            if (decoding) engine_->Reset();
             decoding = false;
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             continue;
@@ -207,6 +208,7 @@ void LocalStt::ThreadMain() {
                     result_generation_ = decoding_generation;
                     active_ = false;
                 }
+                engine_->Reset();
                 decoding = false;
                 LVA_LOGW(kTag, "capture stalled during utterance");
                 continue;

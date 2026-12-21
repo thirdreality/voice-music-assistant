@@ -11,6 +11,7 @@
 
 namespace lva::audio {
 class LibMpvPlayer;
+class SpeechEngineManager;
 class PcmRingBuffer;
 class AudioCapture;
 class WebRtcProcessor;
@@ -39,7 +40,6 @@ namespace lva::entities {
 class DiagnosticSensor;
 class MediaPlayerEntity;
 class MuteSwitchEntity;
-class SelectEntity;
 class UpdateEntity;
 class NetworkSwitchEntity;
 class EventEntity;
@@ -62,7 +62,6 @@ class Application {
     bool SetupAudio();
     void PrepareSpeechModel();
     bool SttModelReady() const;
-    std::string DownloadNotice() const;
     void RegisterEntities();
     void SetupSendspin();
     void RegisterSendspinRuntime();
@@ -70,6 +69,8 @@ class Application {
     bool StartApi();
     void LoadWakeModels();
     void StartVoice();
+    void UpdateSharing();
+    void PrepareEngines();
     void StartWakeDetection();
     void RegisterRuntime();
     void UpdateCapturePlayback();
@@ -104,6 +105,10 @@ class Application {
     lva::proto::MdnsPublisher sendspin_mdns, mdns;
     std::unique_ptr<lva::proto::ApiServer> server;
     std::unique_ptr<lva::audio::WakeWordEngine> wakeword_engine, linear_wakeword_engine;
+    std::unique_ptr<audio::SpeechEngineManager> engines;
+    std::unique_ptr<wyoming::Server> wyoming_server;
+    std::chrono::steady_clock::time_point next_sharing_update{};
+    bool sharing_notice_sent = false;
     std::unique_ptr<lva::satellite::Satellite> satellite;
     std::unique_ptr<lva::satellite::LocalStt> local_stt;
     std::unique_ptr<lva::satellite::LocalTts> local_tts;
@@ -115,7 +120,6 @@ class Application {
     // Observers into state.entities; never used after the entity owners clear.
     lva::entities::MediaPlayerEntity* media_player_entity = nullptr;
     lva::entities::MuteSwitchEntity* mute_switch_entity = nullptr;
-    lva::entities::SelectEntity* backend_select_ptr = nullptr;
     std::vector<lva::entities::DiagnosticSensor*> diagnostics;
     std::chrono::steady_clock::time_point next_diagnostics{};
     lva::entities::UpdateEntity* update_entity_ptr = nullptr;

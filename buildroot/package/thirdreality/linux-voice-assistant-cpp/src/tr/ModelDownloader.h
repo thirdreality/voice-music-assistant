@@ -6,11 +6,13 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
 #include <memory>
+#include <optional>
 #include "tr/NetworkPolicy.h"
 #include <string>
 #include <thread>
@@ -43,6 +45,10 @@ class ModelDownloader {
     // The installed file exists and has the expected size.
     bool Installed() const;
 
+    // Called at startup and on the main loop. One automatic request per policy
+    // generation, with delayed retries only for transient network failures.
+    void UpdateAutomatic();
+
     // Starts the worker unless it is running or the model is installed.
     // The status is kDownloading when this returns.
     bool Start(RequestSource source = RequestSource::Automatic);
@@ -55,7 +61,7 @@ class ModelDownloader {
     Status GetStatus() const;
 
    private:
-    enum class Result { kOk, kRetry, kFatal, kCancelled };
+    enum class Result { kOk, kRetry, kTransient, kFatal, kCancelled };
 
     void Run();
     Result DownloadOnce();
@@ -65,6 +71,9 @@ class ModelDownloader {
     bool SleepUnlessCancelled(int seconds);
 
     const NetworkPolicy& policy_;
+    std::optional<std::uint64_t> automatic_generation_;
+    // Published by the worker when running_ becomes false.
+    std::optional<std::chrono::steady_clock::time_point> retry_at_;
     RequestSource source_ = RequestSource::Automatic;
     std::unique_ptr<NetworkRequest> request_;
     const ModelSpec             spec_;

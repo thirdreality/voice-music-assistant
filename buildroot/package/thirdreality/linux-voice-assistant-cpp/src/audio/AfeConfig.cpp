@@ -68,6 +68,7 @@ void LoadAfeCalibration(const std::filesystem::path& path, tr_afe::Config& confi
     std::ifstream file(path);
     if (!file) throw std::runtime_error("could not open AFE calibration " + path.string());
     const auto json = nlohmann::json::parse(file);
+    config.capture_gain_db = json.value("capture_gain_db", config.capture_gain_db);
     config.secondary_gain_db = json.value("secondary_gain_db", config.secondary_gain_db);
     config.secondary_delay_samples = json.value("secondary_delay_samples", config.secondary_delay_samples);
     config.invert_secondary = json.value("invert_secondary", config.invert_secondary);

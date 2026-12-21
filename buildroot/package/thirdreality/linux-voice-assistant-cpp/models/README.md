@@ -1,10 +1,13 @@
 # Local voice models
 
-Used by the local voice backend.
+Used by Wyoming speech services and the local voice backend.
 
 - `stt/ggml-tiny.en-q5_1.bin` is not installed in the rootfs. LVA
-  downloads it to `/data/models/stt/` from the asset of the same name on
-  the `v1.2.4` GitHub release (URL, size and sha256 in `src/main.cpp`).
+  checks the file size in `/data/models/stt/` at startup. When the file
+  is missing or incomplete and background internet access is allowed, LVA
+  downloads it independently of the selected assistant and Wyoming services.
+  The asset is on the `v1.2.4` GitHub release
+  (URL, size and SHA-256 in `src/app/Defaults.h`).
   Later firmware keeps pointing at `v1.2.4`; never delete or replace that
   asset. To change the model, upload it under a new file name to a new
   release and update all three. whisper.cpp tiny.en q5_1 (MIT), from

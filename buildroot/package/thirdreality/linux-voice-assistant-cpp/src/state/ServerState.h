@@ -103,6 +103,7 @@ class ServerState {
     // function when the playback starts so it can only answer its requester.
     std::function<bool(bool success, bool question)> announcement_receipt;
     std::optional<std::chrono::steady_clock::time_point> voice_release_deadline;
+    bool sharing_tts = false;
     int voice_owner_fd = -1;  // Owned by the API loop until unsubscribe or disconnect.
     ConnectionPredicate has_voice_client;
     ConnectionPredicate wants_wake_word_audio;
@@ -161,9 +162,6 @@ class ServerState {
 
     // Each clamps to its valid range.
     void PersistMicNoiseSuppression(int value);
-
-    // "ha" or "local".
-    void PersistVoiceBackend(const std::string& backend);
 
     // Shows a notification in HA (persistent_notification.create). The id
     // replaces an earlier notification with the same id. If HA is offline,

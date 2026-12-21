@@ -123,7 +123,9 @@ void NetworkSwitchEntity::OnPeriodicTick(bool busy) {
         }
         script_done_ = true;
     }
-    if (busy) return;
+    // Enabling access can start a long model download immediately. Only
+    // disabling needs to wait for outstanding automatic requests to stop.
+    if (busy && !state_.network_policy.Allowed()) return;
     pending_ = false;
     applied_ = state_.network_policy.Allowed();
     LVA_LOGI("network", "background internet applied: %d", applied_);

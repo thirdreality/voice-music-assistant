@@ -22,7 +22,17 @@ namespace {
 constexpr const char*    kTag           = "model_dl";
 constexpr const char*    kCaCertPath    = "/etc/ssl/certs/ca-certificates.crt";
 constexpr int            kMaxAttempts   = 5;
-constexpr std::uintmax_t kSpaceMargin   = 8u << 20;  // keep /data usable
+constexpr std::uintmax_t kOtaReserve = 120u << 20;
+constexpr std::uintmax_t kCheckInterval = 1u << 20;
+
+const char* CheckSpace(const std::filesystem::path& directory, std::uintmax_t remaining) {
+    struct statvfs vfs{};
+    if (::statvfs(directory.c_str(), &vfs) != 0) return "cannot check model storage";
+    const auto available = static_cast<std::uintmax_t>(vfs.f_bavail) * vfs.f_frsize;
+    if (available < kOtaReserve || available - kOtaReserve < remaining)
+        return "not enough space for model and 120 MiB OTA reserve";
+    return nullptr;
+}
 
 std::uintmax_t FileSizeOrZero(const std::filesystem::path& path) {
     std::error_code ec;
@@ -35,6 +45,11 @@ struct DownloadCtx {
     CURL*                              curl   = nullptr;
     std::FILE*                         fp     = nullptr;
     std::uintmax_t                     offset = 0;  // bytes in the part file
+    std::filesystem::path              directory;
+    std::uintmax_t                     expected = 0;
+    std::uintmax_t                     written = 0;
+    std::uintmax_t                     next_check = 0;
+    const char*                        error = nullptr;
     bool                               checked_status = false;
     std::function<void(std::uintmax_t)> on_bytes;
 };
@@ -56,7 +71,21 @@ std::size_t WriteCb(char* ptr, std::size_t size, std::size_t nmemb,
             ctx->offset = 0;
         }
     }
-    return std::fwrite(ptr, 1, size * nmemb, ctx->fp);
+    // Ignore a server's claimed Content-Length. A resumed transfer can
+    // also restart from zero if the server ignored Range.
+    const auto left = ctx->expected - ctx->offset - ctx->written;
+    if (size && nmemb > left / size) {
+        ctx->error = "model exceeds expected size";
+        return 0;
+    }
+    if (ctx->written >= ctx->next_check) {
+        ctx->error = CheckSpace(ctx->directory, left);
+        if (ctx->error) return 0;
+        ctx->next_check = ctx->written + kCheckInterval;
+    }
+    const auto n = std::fwrite(ptr, 1, size * nmemb, ctx->fp);
+    ctx->written += n;
+    return n;
 }
 
 int ProgressCb(void* userdata, curl_off_t /*dltotal*/, curl_off_t dlnow,
@@ -82,12 +111,30 @@ bool ModelDownloader::Installed() const {
     return FileSizeOrZero(spec_.path) == spec_.size && spec_.size > 0;
 }
 
+void ModelDownloader::UpdateAutomatic() {
+    const auto generation = policy_.Generation();
+    if (running_.load(std::memory_order_acquire)) {
+        if (automatic_generation_ != generation) RequestCancelAutomatic();
+        return;
+    }
+    if (automatic_generation_ == generation &&
+        (!retry_at_ || std::chrono::steady_clock::now() < *retry_at_)) return;
+    automatic_generation_ = generation;
+    retry_at_.reset();
+    if (policy_.Allowed()) Start();
+}
+
 bool ModelDownloader::Start(RequestSource source) {
-    if (Installed()) return true;
     if (running_.load(std::memory_order_acquire)) return false;
+    if (Installed()) {
+        SetStatus(Phase::kReady, 100);
+        return true;
+    }
     if (source != RequestSource::Explicit && !policy_.Allowed()) return false;
     if (worker_.joinable()) worker_.join();
     cancel_.store(false, std::memory_order_relaxed);
+    retry_at_.reset();
+    if (source == RequestSource::Automatic) automatic_generation_ = policy_.Generation();
     source_ = source;
     request_ = std::make_unique<NetworkRequest>(policy_, source, &cancel_);
     // Set before the worker runs, so a caller never sees a stale kFailed.
@@ -162,6 +209,14 @@ void ModelDownloader::Run() {
                 return;
             case Result::kFatal:
                 return;  // status already set
+            case Result::kTransient:
+                if (attempt == kMaxAttempts && source_ == RequestSource::Automatic) {
+                    // Sleep between batches without keeping a worker or a network
+                    // request busy. A policy change can trigger a retry sooner.
+                    retry_at_ = std::chrono::steady_clock::now() + std::chrono::minutes(15);
+                    LVA_LOGW(kTag, "network unavailable; retrying model download in 15 minutes");
+                }
+                [[fallthrough]];
             case Result::kRetry:
                 last_error = GetStatus().error;
                 break;
@@ -175,7 +230,7 @@ void ModelDownloader::Run() {
             return;
         }
     }
-    LVA_LOGE(kTag, "giving up: %s", last_error.c_str());
+    LVA_LOGE(kTag, "model download failed: %s", last_error.c_str());
     SetStatus(Phase::kFailed, 0, last_error);
 }
 
@@ -195,19 +250,14 @@ ModelDownloader::Result ModelDownloader::DownloadOnce() {
     }
     if (offset == spec_.size) return Result::kOk;
 
-    struct statvfs vfs{};
-    if (::statvfs(spec_.path.parent_path().c_str(), &vfs) == 0) {
-        const std::uintmax_t avail =
-            static_cast<std::uintmax_t>(vfs.f_bavail) * vfs.f_frsize;
-        const std::uintmax_t need = spec_.size - offset + kSpaceMargin;
-        if (avail < need) {
-            LVA_LOGE(kTag, "need %ju bytes free, have %ju", need, avail);
-            SetStatus(Phase::kFailed, 0, "not enough free space");
-            return Result::kFatal;
-        }
-    }
-
     DownloadCtx ctx;
+    ctx.directory = spec_.path.parent_path();
+    ctx.expected = spec_.size;
+    if (const char* error = CheckSpace(ctx.directory, spec_.size - offset)) {
+        LVA_LOGE(kTag, "%s", error);
+        SetStatus(Phase::kFailed, 0, error);
+        return Result::kFatal;
+    }
     ctx.request  = request_.get();
     ctx.offset   = offset;
     ctx.on_bytes = [this](std::uintmax_t bytes) { SetPercent(bytes); };
@@ -264,6 +314,11 @@ ModelDownloader::Result ModelDownloader::DownloadOnce() {
     if (request_->Cancelled()) {
         return Result::kCancelled;
     }
+    if (ctx.error) {
+        LVA_LOGE(kTag, "%s", ctx.error);
+        SetStatus(Phase::kFailed, 0, ctx.error);
+        return Result::kFatal;
+    }
     if (http_code == 416) {
         // Range past the end: the part file is bad. Start over next time.
         std::filesystem::remove(part_path_, ec);
@@ -282,6 +337,11 @@ ModelDownloader::Result ModelDownloader::DownloadOnce() {
             ? "HTTP " + std::to_string(http_code)
             : std::string(curl_easy_strerror(rc));
         SetStatus(Phase::kDownloading, GetStatus().percent, err);
+        if (rc == CURLE_COULDNT_RESOLVE_HOST || rc == CURLE_COULDNT_CONNECT ||
+            rc == CURLE_OPERATION_TIMEDOUT || rc == CURLE_PARTIAL_FILE ||
+            rc == CURLE_RECV_ERROR || rc == CURLE_SEND_ERROR || rc == CURLE_GOT_NOTHING ||
+            http_code == 408 || http_code == 429 || http_code >= 500)
+            return Result::kTransient;
         return Result::kRetry;
     }
     if (FileSizeOrZero(part_path_) != spec_.size) {

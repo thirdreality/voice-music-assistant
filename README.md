@@ -204,34 +204,25 @@ For the first two, set up the service and then add an assistant under
 
   <https://github.com/rhasspy/wyoming-faster-whisper>
 
-- Speech on the speaker (3R Speaker)
+- English speech recognition and synthesis on the speaker
 
-  STT (whisper.cpp) and TTS (the Piper "amy" voice, via sanoTTS) run on
-  the speaker; no extra service is needed. Home Assistant still
-  understands the command (intents) and runs the action, so the speaker
-  must stay connected to Home Assistant. English only. Replies start
-  after a short pause: the speaker synthesizes the whole reply first,
-  which takes about as long as the reply itself.
+  Home Assistant can use the speaker's Whisper and Amy services through
+  Wyoming. Choose either service independently for each Assist pipeline.
+  Keep the speaker connected to Home Assistant for intent handling.
 
-  1. In Home Assistant, go to **Settings → Devices & services → ESPHome**,
-     click **Configure** on the speaker and turn on **Allow the device to
-     perform Home Assistant actions**. Without it the speaker gets no
-     reply and no notifications are shown.
-  2. On the device page, under **Configuration**, set **Speech
-     Processing** to **3R Speaker**.
-  3. The first time, the speaker downloads a 31 MB speech model (it
-     starts downloading at boot, so it is often ready already). Until
-     then it keeps using Home Assistant for voice, and a notification
-     shows the progress. When the download finishes the speaker switches
-     by itself; voice is unavailable for about 10 seconds while it
-     restarts. If the download fails, **Speech Processing** goes back to
-     **Home Assistant**; pick **3R Speaker** again to retry.
-  4. Optional: **Speech Rate (Local TTS)** changes how fast the speaker
-     talks (165 = normal). It only applies to 3R Speaker; with Home
-     Assistant the voice is set in the assistant settings.
+  1. Connect the speaker to Home Assistant through ESPHome. Wyoming
+     sharing is on by default. When background internet access is allowed,
+     the speaker checks for the 31 MB Whisper model at startup and downloads
+     it if needed. Amy is included in the firmware.
+  2. Under **Settings → Devices & services**, add the discovered Wyoming
+     services. Use a trusted network because Wyoming sends audio in plain text.
+  3. In **Settings → Voice assistants**, choose Whisper for speech-to-text
+     and/or Amy for text-to-speech, then assign that assistant to the speaker.
 
-  Set **Speech Processing** back to **Home Assistant** at any time to use
-  the Home Assistant voice pipeline again.
+  With this setup, microphone audio goes to Home Assistant. Devices already
+  configured for local-only speech keep their saved routing. See the
+  [voice service settings](buildroot/package/thirdreality/linux-voice-assistant-cpp/README.md#wyoming-speech-services)
+  for manual setup and switching an older device to the Assist pipeline.
 
 ---
 

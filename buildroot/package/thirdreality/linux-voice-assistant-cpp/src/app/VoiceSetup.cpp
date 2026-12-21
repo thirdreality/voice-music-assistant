@@ -5,9 +5,8 @@
 #include "audio/LibMpvPlayer.h"
 #include "audio/MicroWakeWord.h"
 #include "audio/PcmRingBuffer.h"
-#include "audio/SanoTts.h"
+#include "audio/SpeechEngineManager.h"
 #include "audio/WakeWordEngine.h"
-#include "audio/WhisperStt.h"
 #include "entities/MediaPlayerEntity.h"
 #include "satellite/LocalStt.h"
 #include "satellite/LocalTts.h"
@@ -48,23 +47,17 @@ void Application::StartVoice() {
     };
 
     if (use_local_voice) {
-        lva::audio::WhisperStt::Config wcfg;
-        wcfg.model_path = cli.stt_model;
-        wcfg.num_threads = cli.stt_threads;
+        PrepareEngines();
 
         lva::satellite::LocalStt::Options stt_opts;
         stt_opts.dump_wav_path = cli.stt_dump_wav;
         stt_opts.dump_directory = cli.stt_dump_dir;
         local_stt = std::make_unique<lva::satellite::LocalStt>(
-            std::make_unique<lva::audio::WhisperStt>(wcfg), *local_stt_ring, stt_opts);
+            engines->NewLocalStt(), *local_stt_ring, stt_opts);
         local_stt->Start();
 
-        lva::audio::SanoTts::Config tts_cfg;
-        tts_cfg.espeak_data_dir = cli.tts_data_dir;
-        tts_cfg.voice_dir = kTtsVoiceDir;
-        tts_cfg.speed = TtsSpeed(state.preferences.tts_rate.value_or(kDefaultTtsRate));
-        tts_cfg.threads = cli.tts_threads;
-        local_tts = std::make_unique<lva::satellite::LocalTts>(tts_cfg);
+        local_tts = std::make_unique<lva::satellite::LocalTts>(
+            *engines, TtsSpeed(state.preferences.tts_rate.value_or(kDefaultTtsRate)));
         if (!local_tts->Start()) {
             LVA_LOGW(kTag, "local TTS unavailable; replies will be silent");
             local_tts.reset();
@@ -76,6 +69,7 @@ void Application::StartVoice() {
         voice_cfg.conversation_agent = cli.conversation_agent;
         satellite->EnableLocalVoice(std::move(voice_cfg));
     }
+    UpdateSharing();
     LVA_LOGI(kTag, "voice backend=%s", use_local_voice ? "local" :
              (state.RequestedVoiceBackend() == "ha" ? "ha" : "waiting for local STT"));
 

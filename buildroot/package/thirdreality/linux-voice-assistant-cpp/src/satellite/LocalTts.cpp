@@ -9,6 +9,7 @@
 #include <pthread.h>
 #include <unistd.h>
 
+#include "audio/SpeechEngineManager.h"
 #include "audio/WavFile.h"
 #include "util/Log.h"
 
@@ -24,8 +25,8 @@ void RemoveFile(const std::string& path) {
 }
 }  // namespace
 
-LocalTts::LocalTts(lva::audio::SanoTts::Config config)
-    : config_(std::move(config)), speed_(config_.speed) {}
+LocalTts::LocalTts(audio::SpeechEngineManager& engines, float speed)
+    : engines_(engines), speed_(speed) {}
 
 LocalTts::~LocalTts() { Stop(); }
 
@@ -162,10 +163,11 @@ void LocalTts::ThreadMain() {
         LVA_LOGI(kTag, "startup cleanup of %s removed %llu entries", kTtsDir,
                  static_cast<unsigned long long>(removed));
     }
-    lva::audio::SanoTts engine(config_);
+    auto& engine = engines_.tts;
+    using Priority = audio::SpeechEngineManager::Priority;
     bool ready = false;
     try {
-        ready = engine.Start();
+        ready = engines_.Run(Priority::Local, nullptr, [&] { return engine.Start(); });
     } catch (const std::exception& error) {
         LVA_LOGE(kTag, "initialization failed: %s", error.what());
     } catch (...) {
@@ -198,10 +200,13 @@ void LocalTts::ThreadMain() {
             std::vector<std::int16_t> pcm;
             const auto started = std::chrono::steady_clock::now();
             ReportProgress(request.generation);
-            engine.SetSpeed(speed);
-            if (ready && engine.Synthesize(request.text, pcm, cancel_current_,
-                    [this, generation = request.generation] { ReportProgress(generation); }) &&
-                !cancel_current_.load(std::memory_order_relaxed)) {
+            const bool success = ready && engines_.Run(Priority::Local, nullptr, [&] {
+                engine.SetLowPower(false);
+                engine.SetSpeed(speed);
+                return engine.Synthesize(request.text, pcm, cancel_current_,
+                    [this, generation = request.generation] { ReportProgress(generation); });
+            });
+            if (success && !cancel_current_.load(std::memory_order_relaxed)) {
                 std::error_code ec;
                 std::filesystem::create_directories(kTtsDir, ec);
                 path = std::string(kTtsDir) + "/reply-" + std::to_string(::getpid()) +
@@ -240,7 +245,6 @@ void LocalTts::ThreadMain() {
             }
         }
     }
-    engine.Stop();
 }
 
 }  // namespace lva::satellite

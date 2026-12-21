@@ -23,9 +23,6 @@ inline constexpr const char* kSttModelSha256 =
     "6f98f0dacb0ed1ab5c1d7eed51d132ca139b5aca8c843a06926362d49e8cb0d0";
 inline constexpr const char* kSttModelPath = "/data/models/stt/ggml-tiny.en-q5_1.bin";
 
-inline constexpr const char* kVoiceBackendHa = "Home Assistant";
-inline constexpr const char* kVoiceBackendLocal = "3R Speaker";
-
 inline bool IsLocalBackend(const std::string& backend) {
     return backend == "local";
 }

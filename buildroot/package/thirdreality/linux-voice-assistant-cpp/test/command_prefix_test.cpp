@@ -3,13 +3,16 @@
 #include "audio/IAudioPlayer.h"
 #include "audio/ISpeechToText.h"
 #include "audio/PcmRingBuffer.h"
+#include "audio/WakePrefix.h"
 #include "audio/WakeWordEngine.h"
 #include "protocol/proto_ids.h"
 #include "satellite/LocalStt.h"
 #include "satellite/Satellite.h"
 #include "state/ServerState.h"
 #include "api.pb.h"
+#include <array>
 #include <chrono>
+#include <cstring>
 #include <cstdint>
 #include <iostream>
 #include <optional>
@@ -36,7 +39,7 @@ public:
 };
 
 static void CheckHaPrefix(bool verify, bool play_music,
-                          std::optional<int> override_ms = std::nullopt, bool sound = true) {
+                          std::optional<int> override_ms = std::nullopt, bool sound = true, int gap_ms = -1, bool restart = false) {
     state::ServerState state;
     state.preferences.wake_sound = sound;
     Require(state.wake_pre_roll_ms == app::CliOptions{}.wake_pre_roll_ms, "inconsistent pre-roll defaults");
@@ -45,12 +48,22 @@ static void CheckHaPrefix(bool verify, bool play_music,
     audio::WakeWordEngine engine(wake);
     Player announce, music;
     satellite::Satellite sat(state, mic, engine, &announce, music, {}, [=] { return play_music; });
+    audio::WakePrefix local_wake;
+    sat.SetWakePrefix(&local_wake);
     std::vector<std::int16_t> pcm;
     for (int i = 0; i < 32000; ++i) {
         pcm.push_back(static_cast<std::int16_t>(i+1));
         pcm.push_back(static_cast<std::int16_t>(-i-1));
     }
     const std::size_t marker = 31000;
+    if (gap_ms >= 0) {
+        for (int i = 0; i < 400 * 16; ++i) {
+            const int ms = i / 16;
+            int level = ms < 180 ? 1200 : (ms < 400 - gap_ms ? 300 : 20);
+            if (restart && ms >= 180 && ms < 240) level = 20;
+            pcm[2 * (marker - 400 * 16 + i)] = i % 2 ? level : -level;
+        }
+    }
     mic.Write(pcm.data(), pcm.size());
     state.has_voice_client = [] { return true; };
     state.wants_wake_word_audio = [=] { return verify; };
@@ -92,12 +105,14 @@ static void CheckHaPrefix(bool verify, bool play_music,
     Require(!speech.empty(), "missing first packet while chime is pending");
     for (int i=0; i<20; ++i) sat.OnLoopTick();
     // A fast command can start 300 ms before the model reports a wake.
-    if (!override_ms) {
+    const bool separated = gap_ms >= 100 && !verify && !play_music && !restart && !override_ms;
+    if (!override_ms && !separated) {
         constexpr std::size_t command_start = marker - 300 * 16;
         Require(speech.size() >= (pcm.size() / 2 - command_start) * sizeof(std::int16_t),
                 "default pre-roll clipped a command before wake detection");
     }
-    const std::size_t history = verify && !play_music ? 24000 : state.wake_pre_roll_ms * 16;
+    const std::size_t history = verify && !play_music ? 24000 :
+        (separated ? gap_ms - 40 : state.wake_pre_roll_ms) * 16;
     Require(prefix == (verify && !play_music ? history * 2 : 0), "prefix length");
     std::string expected_speech, expected_raw;
     for (std::size_t f=marker-history; f<pcm.size()/2; ++f) {
@@ -105,6 +120,12 @@ static void CheckHaPrefix(bool verify, bool play_music,
         expected_raw.append(reinterpret_cast<const char*>(&pcm[f*2+1]),2);
     }
     Require(speech == expected_speech && raw == expected_raw, "missing or reordered first syllable samples");
+    std::array<std::int16_t, audio::WakePrefix::kSamples> head{};
+    Require(speech.size() >= sizeof(head), "short test utterance");
+    std::memcpy(head.data(), speech.data(), sizeof(head));
+    const bool eligible = sound && !verify && !play_music && !override_ms;
+    Require(local_wake.Take(head) == (eligible ? history / 160 : 0),
+            "Wyoming marker did not match the transmitted speech prefix");
     const auto& metrics = state.voice_diagnostics;
     Require(metrics.raw_peak_pct && metrics.raw_peak_pct == metrics.enhanced_peak_pct &&
             *metrics.raw_peak_pct > 97 && metrics.first_packet_ms, "dual audio diagnostics");
@@ -194,6 +215,10 @@ static void CheckAutoGain() {
 
 int main() {
     CheckAutoGain();
+    for (int gap : {0, 80, 100, 160}) CheckHaPrefix(false, false, {}, true, gap);
+    CheckHaPrefix(false, false, {}, true, 100, true);
+    CheckHaPrefix(true, false, {}, true, 100);
+    CheckHaPrefix(false, true, {}, false, 100);
     CheckHaPrefix(false, false, 700);
     CheckHaPrefix(true, false, 700);
     CheckHaPrefix(false, false);

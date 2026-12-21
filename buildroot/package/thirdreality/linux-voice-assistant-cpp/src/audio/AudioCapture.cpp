@@ -458,7 +458,7 @@ void AudioCapture::ThreadLoopAlsa(std::uint64_t epoch) {
     const unsigned mic_ch   = opts_.mic_channel;
     bool reset_frontend = true;
     bool frontend_failed = false;
-    WakeChimeAec chime_aec;
+    WakeChimeAec chime_aec(opts_.afe ? opts_.afe->capture_gain_db : 0.f);
     bool cleaning_chime = false;
 
     snd_pcm_t* pcm = static_cast<snd_pcm_t*>(alsa_handle_);
@@ -537,7 +537,13 @@ void AudioCapture::ThreadLoopAlsa(std::uint64_t epoch) {
         const auto playback = playback_.load(std::memory_order_relaxed);
         const bool isolated_cue = playback == Playback::kWakeChime && have_ref &&
                                   period == WakeChimeAec::kFrame;
-        const bool chime = chime_aec.BeginFrame(isolated_cue, reset_frontend);
+        tr_afe::PcmFrame secondary;
+        if (frontend_) {
+            for (std::size_t i = 0; i < period; ++i)
+                secondary[i] = il[i * nch + (1 - mic_ch)];
+        }
+        const bool chime = chime_aec.BeginPlaybackFrame(isolated_cue, reset_frontend, ref.data(),
+                                                         mic.data(), frontend_ ? secondary.data() : nullptr);
         if (chime != cleaning_chime) {
             cleaning_chime = chime;
             LVA_LOGD(kTag, "wake chime AEC %s", chime ? "started" : "ended");
@@ -545,20 +551,20 @@ void AudioCapture::ThreadLoopAlsa(std::uint64_t epoch) {
         const int boost_db = speech_boost_db_.load(std::memory_order_relaxed);
         const int noise_level = afe_noise_.load(std::memory_order_relaxed);
         if (frontend_) {
-            tr_afe::PcmFrame primary{}, secondary{}, loopback{};
+            tr_afe::PcmFrame primary{}, loopback{};
             for (std::size_t i = 0; i < period; ++i) {
                 primary[i] = mic[i];
-                secondary[i] = il[i * nch + (1 - mic_ch)];
                 loopback[i] = ref[i];
             }
             if (chime) {
                 chime_aec.Subtract(loopback.data(), primary.data(), secondary.data());
-                loopback.fill(0);  // Do not suppress the same echo twice.
             }
+            const bool player_active = playback == Playback::kWakeChime
+                ? chime_aec.PlaybackStarted() : (playback != Playback::kIdle);
             tr_afe::Output output;
             if ((reset_frontend && !frontend_->Reset()) ||
                 !frontend_->Process(primary, secondary, loopback, noise_level, output, boost_db,
-                                    playback != Playback::kIdle)) {
+                                    player_active, chime)) {
                 if (!frontend_failed) LVA_LOGW(kTag, "dual-mic AFE failed; resetting stream");
                 frontend_failed = true;
                 reset_frontend = true;

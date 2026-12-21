@@ -42,16 +42,23 @@ class SanoTts final : public ITextToSpeech {
                     std::vector<std::int16_t>& out_pcm,
                     const std::atomic<bool>& cancelled,
                     const std::function<void()>& progress);
+    // Deliver decoder cores without overlap or a whole-utterance PCM allocation.
+    // The sink runs on the engine thread and must not wait for a consumer.
+    using PcmSink = std::function<void(const std::int16_t*, std::size_t)>;
+    bool SynthesizeStream(const std::string& text, const std::atomic<bool>& cancelled,
+                          const PcmSink& sink);
     int SampleRate() const override;
 
     // Takes effect from the next Synthesize(). Same thread as Synthesize().
     void SetSpeed(float speed);
+    void SetLowPower(bool enabled);
 
    private:
     bool SynthesizeImpl(const std::string& text,
                         std::vector<std::int16_t>& out_pcm,
                         const std::atomic<bool>* cancelled,
-                        const std::function<void()>& progress);
+                        const std::function<void()>& progress,
+                        const PcmSink& sink = {});
     struct Impl;
     Config                config_;
     std::unique_ptr<Impl> impl_;

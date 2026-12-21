@@ -179,6 +179,12 @@ target_link_options(lva_speech PRIVATE
 )
 install(TARGETS lva_speech LIBRARY DESTINATION lib)
 
+# GCC 10 in the A113X toolchain does not enable loop vectorization at -O2.
+# Keep it local to the capture path, including the wake cue echo solver.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set_property(SOURCE src/audio/AudioCapture.cpp test/voice_bench.cpp APPEND PROPERTY COMPILE_OPTIONS -ftree-vectorize)
+endif()
+
 add_executable(linux-voice-assistant-cpp
     src/main.cpp
     src/app/ApiSetup.cpp
@@ -191,6 +197,11 @@ add_executable(linux-voice-assistant-cpp
     src/app/SendspinService.cpp
     src/app/Signals.cpp
     src/app/VoiceSetup.cpp
+    src/audio/SpeechEngineManager.cpp
+    src/app/WyomingService.cpp
+    src/wyoming/Protocol.cpp
+    src/wyoming/Services.cpp
+    src/wyoming/Server.cpp
     src/app/WakeSetup.cpp
     src/protocol/Frame.cpp
     src/protocol/MessageRegistry.cpp
@@ -371,6 +382,11 @@ target_include_directories(conversation_reply_test PRIVATE
 target_link_libraries(conversation_reply_test PRIVATE
     nlohmann_json::nlohmann_json
 )
+
+# Offline evaluation only. Keep the second copy of whisper.cpp out of firmware.
+add_executable(voice_bench EXCLUDE_FROM_ALL test/voice_bench.cpp src/util/Log.cpp)
+target_include_directories(voice_bench PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(voice_bench PRIVATE lva_speech whisper_cpp PkgConfig::TR_AFE)
 
 # Dev tool: run WAV files through WhisperStt.
 add_executable(stt_wav_test

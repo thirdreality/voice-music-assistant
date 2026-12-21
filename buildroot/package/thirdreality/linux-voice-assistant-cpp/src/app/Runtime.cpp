@@ -11,13 +11,13 @@
 
 #include "app/Application.h"
 #include "audio/AudioCapture.h"
+#include "audio/SpeechEngineManager.h"
 #include "audio/LibMpvPlayer.h"
 #include "audio/WakeWordEngine.h"
 #include "entities/DiagnosticSensor.h"
 #include "entities/EventEntity.h"
 #include "entities/MediaPlayerEntity.h"
 #include "entities/NetworkSwitchEntity.h"
-#include "entities/SelectEntity.h"
 #include "entities/UpdateEntity.h"
 #include "protocol/ApiServer.h"
 #include "satellite/Satellite.h"
@@ -43,11 +43,13 @@ void Application::UpdateCapturePlayback() {
         return state == PlayerState::kLoading || state == PlayerState::kPlaying;
     };
 
+    // An HA TTS URL can be loading while we are still generating its first chunk.
+    const bool playing = sendspin || music == PlayerState::kPlaying || foreground == PlayerState::kPlaying;
+    if (engines) engines->SetPlaying(playing);
     // Arm before the first rendered frame. Mixed playback still needs full AEC.
     if (satellite->WakeSoundPending() && active(foreground) && !active(music) && !sendspin) {
         audio_capture->SetPlayback(Playback::kWakeChime);
     } else {
-        const bool playing = sendspin || music == PlayerState::kPlaying || foreground == PlayerState::kPlaying;
         audio_capture->SetPlayback(playing ? Playback::kPlaying : Playback::kIdle);
     }
 }
@@ -55,10 +57,10 @@ void Application::UpdateCapturePlayback() {
 void Application::OnPeriodicTick() {
     // RegisterRuntime asserts these dependencies before registering the tick.
     // Shutdown removes event dispatch before releasing any of them.
-    if (!state.network_policy.Allowed() && stt_model_downloader)
-        stt_model_downloader->RequestCancelAutomatic();
+    if (stt_model_downloader) stt_model_downloader->UpdateAutomatic();
     music_player->PollDrain();
     announce_player->PollDrain();
+    UpdateSharing();
     UpdateCapturePlayback();
     if (audio_capture->Interrupted()) {
         wakeword_engine->DiscardCaptureHistory();
@@ -81,7 +83,7 @@ void Application::OnPeriodicTick() {
         (update_entity_ptr && update_entity_ptr->AutomaticBusy()) ||
         satellite->WakeConfigurationBusy());
 
-    const bool want_local = IsLocalBackend(state.preferences.voice_backend.value_or(cli.voice_backend));
+    const bool want_local = IsLocalBackend(state.RequestedVoiceBackend());
     if (stt_model_downloader && want_local && !use_local_voice && !restart_for_backend) {
         using Phase = lva::tr::ModelDownloader::Phase;
         const auto st = stt_model_downloader->GetStatus();
@@ -96,8 +98,8 @@ void Application::OnPeriodicTick() {
             if (!reported_stt_unavailable) {
                 reported_stt_unavailable = true;
                 state.NotifyHa(kVoiceNotifyId, kVoiceNotifyTitle,
-                               state.name + ": local speech is unavailable. Select local speech "
-                               "again to retry the model download, or select Home Assistant to use HA.");
+                               state.name + ": local speech is unavailable. Check background "
+                               "internet access and available storage.");
             }
         } else {
             reported_stt_unavailable = false;

@@ -31,11 +31,11 @@ constexpr const char* kTag = "SanoTts";
 constexpr int kSampleRate = 22050;
 constexpr int kHop        = SNT_PIPERLITE_HOP;
 
-// Decoder chunking: 32 latent frames (~0.37 s) per pass plus 8 frames of
-// context on each side. 8 frames keeps the seams bit-identical in practice
-// (SNR > 60 dB vs one full pass); fewer frames gives audible clicks.
-constexpr int kChunkFrames   = 32;
-constexpr int kOverlapFrames = 8;
+// Stream a small first block, then amortize the cost of decoding the
+// overlap. Keep eight context frames on both sides to avoid audible seams.
+constexpr int kFirstChunkFrames = 24;
+constexpr int kChunkFrames      = 64;
+constexpr int kOverlapFrames    = 8;
 
 // Piper framing ids.
 constexpr std::int32_t kIdPad = 0;
@@ -311,6 +311,7 @@ struct SanoTts::Impl {
     snt_front_model             front{};
     snt_piperlite_model         dec{};
     std::unique_ptr<WorkerPool> pool;
+    bool low_power = false;
 
     bool LoadVoice(const std::string& voice_dir);
 };
@@ -411,7 +412,15 @@ void SanoTts::Stop() {
     LVA_LOGI(kTag, "stopped");
 }
 
+void SanoTts::SetLowPower(bool enabled) {
+    if (!impl_) return;
+    impl_->low_power = enabled;
+    if (enabled) snt_piperlite_set_parallel(nullptr, nullptr);
+    else snt_piperlite_set_parallel(&WorkerPool::Run, impl_->pool.get());
+}
+
 void SanoTts::SetSpeed(float speed) {
+    if (speed == config_.speed) return;
     config_.speed = speed;
     LVA_LOGI(kTag, "speed=%.2f", config_.speed);
 }
@@ -434,10 +443,17 @@ bool SanoTts::Synthesize(const std::string& text,
     return SynthesizeImpl(text, out_pcm, &cancelled, progress);
 }
 
+bool SanoTts::SynthesizeStream(const std::string& text, const std::atomic<bool>& cancelled,
+                                const PcmSink& sink) {
+    std::vector<std::int16_t> chunk;
+    return SynthesizeImpl(text, chunk, &cancelled, {}, sink);
+}
+
 bool SanoTts::SynthesizeImpl(const std::string& text,
                              std::vector<std::int16_t>& out_pcm,
                              const std::atomic<bool>* cancelled,
-                             const std::function<void()>& progress) {
+                             const std::function<void()>& progress,
+                             const PcmSink& sink) {
     out_pcm.clear();
     const auto is_cancelled = [&] {
         return cancelled && cancelled->load(std::memory_order_relaxed);
@@ -450,8 +466,11 @@ bool SanoTts::SynthesizeImpl(const std::string& text,
     std::vector<std::int32_t> ids;
     const int n = TextToIds(text, ids);
     if (is_cancelled()) return false;
+    // Numeric input can expand to thousands of phonemes. Bound the remote
+    // front-end arenas independently of text length and playback buffers.
+    if (sink && n > 1600) return false;
     if (n <= 3) {
-        LVA_LOGW(kTag, "no phonemes for '%s'", text.c_str());
+        LVA_LOGW(kTag, "no phonemes");
         return false;
     }
 
@@ -481,6 +500,7 @@ bool SanoTts::SynthesizeImpl(const std::string& text,
                                      arena.data(), arena.size());
     }
     if (is_cancelled()) return false;
+    if (sink && frames > 30 * kSampleRate / kHop) return false;
     if (frames <= 0) {
         LVA_LOGE(kTag, "duration model failed (%ld)", frames);
         return false;
@@ -509,20 +529,26 @@ bool SanoTts::SynthesizeImpl(const std::string& text,
 
     // Decode in overlapping chunks; keep only each chunk's core.
     const int  in_ch     = m.dec.in_ch;
-    const int  max_width = kChunkFrames + 2 * kOverlapFrames;
+    // While music is playing the decoder uses one thread. Keep the shorter
+    // cancellation interval in this mode so local voice can preempt it.
+    const int chunk_frames = m.low_power ? 32 : kChunkFrames;
+    const int max_width = std::min<long>(frames, chunk_frames + 2 * kOverlapFrames);
     std::vector<float> arena(
         snt_piperlite_arena_floats(&m.dec, max_width));
     std::vector<float> z(static_cast<std::size_t>(in_ch) * max_width);
     std::vector<float> audio(static_cast<std::size_t>(max_width) * kHop);
-    out_pcm.resize(static_cast<std::size_t>(frames) * kHop);
+    const auto samples = static_cast<std::size_t>(frames) * kHop;
+    out_pcm.resize(sink ? std::min(samples, std::size_t(chunk_frames * kHop)) : samples);
 
-    for (long s = 0; s < frames; s += kChunkFrames) {
+    for (long s = 0; s < frames;) {
         if (is_cancelled()) {
             out_pcm.clear();
             return false;
         }
+        const int chunk = sink && s == 0 ? kFirstChunkFrames : chunk_frames;
+        const long e = std::min(frames, s + chunk);
         const long a = std::max(0L, s - kOverlapFrames);
-        const long b = std::min(frames, s + kChunkFrames + kOverlapFrames);
+        const long b = std::min(frames, e + kOverlapFrames);
         const int  w = static_cast<int>(b - a);
         for (int c = 0; c < in_ch; ++c) {
             std::memcpy(z.data() + static_cast<std::size_t>(c) * w,
@@ -537,18 +563,23 @@ bool SanoTts::SynthesizeImpl(const std::string& text,
             out_pcm.clear();
             return false;
         }
-        const long e = std::min(frames, s + kChunkFrames);
+        const long offset = sink ? s * kHop : 0;
         for (long j = s * kHop; j < e * kHop; ++j) {
             const float v = audio[static_cast<std::size_t>(j - a * kHop)] *
                             32767.0f;
-            out_pcm[static_cast<std::size_t>(j)] = static_cast<std::int16_t>(
+            out_pcm[static_cast<std::size_t>(j - offset)] = static_cast<std::int16_t>(
                 std::lrintf(std::clamp(v, -32768.0f, 32767.0f)));
         }
+        if (sink) {
+            if (is_cancelled()) return false;
+            sink(out_pcm.data(), static_cast<std::size_t>(e - s) * kHop);
+        }
         if (progress) progress();
+        s = e;
     }
 
     const auto t2 = std::chrono::steady_clock::now();
-    const double audio_s = static_cast<double>(out_pcm.size()) / kSampleRate;
+    const double audio_s = static_cast<double>(samples) / kSampleRate;
     const double front_s = std::chrono::duration<double>(t1 - t0).count();
     const double dec_s   = std::chrono::duration<double>(t2 - t1).count();
     LVA_LOGI(kTag, "%d ids -> %.2f s audio (front %.0f ms, decoder %.0f ms, "

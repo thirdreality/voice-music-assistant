@@ -6,12 +6,14 @@
 #include <string>
 
 #include "app/Defaults.h"
+#include "wyoming/Server.h"
 #include "audio/HaAudioGain.h"
 #include "audio/WakeCutoffs.h"
 
 namespace lva::app {
 
 struct CliOptions {
+    wyoming::Options wyoming;
     std::string device_name = "3RSPK";
     std::string host = "0.0.0.0";
     std::string audio_device;

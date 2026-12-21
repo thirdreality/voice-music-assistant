@@ -17,6 +17,7 @@
 #include "audio/WhisperStt.h"
 #include "protocol/MessageRegistry.h"
 #include "satellite/LocalStt.h"
+#include "audio/SpeechEngineManager.h"
 #include "satellite/LocalTts.h"
 #include "satellite/Satellite.h"
 #include "state/ServerState.h"
@@ -94,7 +95,9 @@ void Conversation(const std::filesystem::path& models) {
     auto recognizer = std::make_unique<Answer>();
     const auto& answer = *recognizer;
     satellite::LocalStt stt(std::move(recognizer), local_input, {});
-    satellite::LocalTts tts({(models / "tts/espeak-ng-data").string(), (models / "tts/amy").string()});
+    audio::SpeechEngineManager engines({}, {(models / "tts/espeak-ng-data").string(),
+                                             (models / "tts/amy").string()}, true, 120);
+    satellite::LocalTts tts(engines, 1.f);
     Check(tts.Start(), "local TTS worker did not start");
     stt.Start();
     WaitUntil([&] { return stt.Ready() && !tts.Busy(); }, "worker initialization timed out");
@@ -154,7 +157,7 @@ void Conversation(const std::filesystem::path& models) {
     voice.StopLocalVoice();
 }
 
-void ShortAnswer(audio::WhisperStt& engine, const std::string& input, const char* expected) {
+void ShortAnswer(audio::ISpeechToText& engine, const std::string& input, const char* expected) {
     std::ifstream file(input, std::ios::binary | std::ios::ate);
     const auto bytes = file.tellg();
     Check(file.good() && bytes > 0 && bytes < 16000, "expected a short 16 kHz reply");
@@ -185,7 +188,7 @@ void ShortAnswer(audio::WhisperStt& engine, const std::string& input, const char
         Check(matches == 1, "expected one short answer");
     }
 }
-void PlaybackOnly(audio::WhisperStt& engine) {
+void PlaybackOnly(audio::ISpeechToText& engine) {
     engine.BeginUtterance(true);
     std::vector<std::int16_t> chime(300 * 16, 3000);
     engine.AcceptWaveform(chime.data(), chime.size());
@@ -206,10 +209,12 @@ int main() {
     Conversation(models);
     audio::WhisperStt::Config cfg;
     cfg.model_path = (std::filesystem::path(models) / "stt/ggml-tiny.en-q5_1.bin").string();
-    audio::WhisperStt engine(cfg);
-    Check(engine.Start(), "Whisper model failed to load");
-    ShortAnswer(engine, "/tmp/immediate-yes.raw", "yes");
-    ShortAnswer(engine, "/tmp/yes.raw", "yes");
-    ShortAnswer(engine, "/tmp/no.raw", "no");
-    PlaybackOnly(engine);
+    audio::SpeechEngineManager engines(cfg, {}, true, 120);
+    auto engine = engines.NewLocalStt();
+    Check(engine->Start(), "Whisper model failed to load");
+    ShortAnswer(*engine, "/tmp/immediate-yes.raw", "yes");
+    ShortAnswer(*engine, "/tmp/yes.raw", "yes");
+    ShortAnswer(*engine, "/tmp/no.raw", "no");
+    PlaybackOnly(*engine);
+    engine->Stop();
 }

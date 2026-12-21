@@ -19,7 +19,6 @@
 #include "satellite/LocalTts.h"
 #include "satellite/Satellite.h"
 #include "sendspin/SendspinHub.h"
-#include "tr/ModelDownloader.h"
 #include "tr/Supervisor.h"
 #include "util/Log.h"
 
@@ -38,17 +37,6 @@ T* RegisterEntity(lva::state::ServerState& state, std::unique_ptr<T> entity) {
 }
 
 }  // namespace
-
-std::string Application::DownloadNotice() const {
-    const std::string name = state.name;
-    if (!stt_model_downloader) {
-        return name +
-               ": the local speech model is missing; check the configured model path.";
-    }
-    const auto st = stt_model_downloader->GetStatus();
-    return name + ": the speech model is still downloading (" + std::to_string(st.percent) +
-           "%). Local wake input becomes available when the download finishes.";
-}
 
 void Application::RegisterEntities() {
     std::uint32_t next_key = 0;
@@ -177,53 +165,7 @@ void Application::RegisterEntities() {
 
     ++next_key;  // Retired mic_volume key.
 
-    // Created later if the local backend is in use; the rate entity below
-    // applies changes to it.
-
-    // Set when HA picks another voice backend; main loop restarts LVA.
-    const auto backend_label = [this]() -> std::string {
-        const auto backend = state.preferences.voice_backend.value_or(cli.voice_backend);
-        return backend == "local" ? kVoiceBackendLocal : kVoiceBackendHa;
-    };
-    auto backend_select = std::make_unique<lva::entities::SelectEntity>(
-        next_key++,
-        lva::entities::SelectEntity::Config{
-            .object_id = "speech_processing",
-            .display_name = "Speech Processing",
-            .icon = "mdi:account-voice",
-            .options = {kVoiceBackendHa, kVoiceBackendLocal},
-            .getter = backend_label,
-            .setter =
-                [this](const std::string& label) {
-                    std::string backend;
-                    if (label == kVoiceBackendHa)
-                        backend = "ha";
-                    else if (label == kVoiceBackendLocal)
-                        backend = "local";
-                    else {
-                        LVA_LOGW(kTag, "speech_processing: unknown label '%s'", label.c_str());
-                        return;
-                    }
-                    const bool policy_changed = state.RequestedVoiceBackend() != backend;
-                    state.PersistVoiceBackend(backend);
-                    reported_stt_unavailable = false;
-                    const bool want_local = IsLocalBackend(backend);
-                    if (want_local && !SttModelReady()) {
-                        // Keep the selected routing policy while the model is installed.
-                        if (stt_model_downloader)
-                            stt_model_downloader->Start(lva::tr::RequestSource::Explicit);
-                        state.NotifyHa(kVoiceNotifyId, kVoiceNotifyTitle, DownloadNotice());
-                        return;
-                    }
-                    // Picking the running backend again cancels a pending
-                    // switch, e.g. back to HA right after the model finished.
-                    restart_for_backend = (want_local != use_local_voice) || policy_changed;
-                    if (restart_for_backend) {
-                        LVA_LOGI(kTag, "voice backend -> %s; restart pending", backend.c_str());
-                    }
-                },
-        });
-    backend_select_ptr = RegisterEntity(state, std::move(backend_select));
+    ++next_key;  // Retired speech_processing select. Keep subsequent entity keys stable.
 
     state.entities.push_back(std::make_unique<lva::entities::NumberEntity>(
         next_key++, lva::entities::NumberEntity::Config{
@@ -361,6 +303,7 @@ void Application::RegisterEntities() {
             },
         }));
 
+    ++next_key;  // Reserved for the retired Wyoming sharing switch.
     LVA_LOGI(kTag, "registered %zu entities", state.entities.size());
 
     if (update_entity_ptr != nullptr) {

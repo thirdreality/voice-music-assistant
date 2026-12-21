@@ -17,7 +17,7 @@
 #include "audio/ExternalWakeWord.h"
 #include "audio/WakeSelection.h"
 
-namespace lva::audio    { class WakeWordEngine; class PcmRingBuffer; class IAudioPlayer; class ITextToSpeech; class MicroWakeWord; class OpenWakeWord; }
+namespace lva::audio    { class WakePrefix; class WakeWordEngine; class PcmRingBuffer; class IAudioPlayer; class ITextToSpeech; class MicroWakeWord; class OpenWakeWord; }
 namespace lva::state    { class ServerState; }
 
 namespace lva::satellite {
@@ -69,6 +69,7 @@ class Satellite {
 
     void OnDisconnected();
     void OnVoiceUnsubscribed();
+    void SetWakePrefix(audio::WakePrefix* prefix) { wake_prefix_ = prefix; }
     void SetShadowWakeEngine(lva::audio::WakeWordEngine* shadow) { shadow_engine_ = shadow; }
 
     void CancelMicrophoneInput();
@@ -256,6 +257,7 @@ class Satellite {
     bool VerificationRequested() const;
     lva::audio::WakeMode CurrentWakeMode() const;
     lva::audio::WakeMode wake_mode_ = lva::audio::WakeMode::kIdle;
+    audio::WakePrefix* wake_prefix_ = nullptr;
     lva::audio::WakeWordEngine* shadow_engine_ = nullptr;
     struct WakeConfigurationResult {
         lva::audio::WakeSelection selection;
