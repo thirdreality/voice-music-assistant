@@ -15,12 +15,17 @@ public:
     // Capture thread only. Boost is gated by speech detection and playback.
     void SetSpeechBoostDb(int db) noexcept;
     void Reset() noexcept;
+    // Evaluate the first denoised frame before updating gain for playback.
+    bool NeedsCueProtection(const std::array<float, kFrameSamples>& speech) const noexcept;
+
+    bool HasJoinedSpeech() const noexcept { return chime_floor_ > 0.f; }
+    bool HasLateSpeech() const noexcept { return late_voice_frames_ != 0; }
 
     // Apply to PCM in place, in 10 ms blocks. The return value is the gain
     // at the end of the last block, including peak limiting.
     float Process(std::int16_t* pcm, std::size_t count, bool playback_active) noexcept;
     float Process(const std::array<float, kFrameSamples>& input, bool playback_active,
-                  PcmFrame& output) noexcept;
+                  PcmFrame& output, bool cleaned_chime = false, bool cue_render = false) noexcept;
 
 private:
     struct Profile {
@@ -36,7 +41,8 @@ private:
     float Update(float rms, float peak, bool playback_active) noexcept;
     template <typename Sample>
     void ProcessBlock(const Sample* input, std::size_t length, float input_scale,
-                      bool playback_active, std::int16_t* output) noexcept;
+                      bool playback_active, std::int16_t* output, bool cleaned_chime = false,
+                      bool cue_render = false) noexcept;
 
     Profile profile_;
     Target target_;
@@ -54,6 +60,13 @@ private:
     float gain_ = 1.f;
     float unboosted_gain_ = 1.f;
     float applied_gain_ = 1.f;
+    float chime_floor_ = 0.f;
+    float pending_gain_ = 0.f;
+    unsigned resume_frames_ = 0;
+    bool in_chime_ = false;
+    unsigned cue_quiet_frames_ = 0;
+    unsigned late_voice_frames_ = 0;
+    float late_voice_limit_ = 0.f;
 };
 
 }  // namespace tr_afe

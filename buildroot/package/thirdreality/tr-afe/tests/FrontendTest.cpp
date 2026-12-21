@@ -1,6 +1,7 @@
 #include "tr_afe/Frontend.h"
 #include "tr_afe/GainControl.h"
 #include "../src/Beamformer.h"
+#include "../src/SpeechDynamics.h"
 
 #include <array>
 #include <cmath>
@@ -141,6 +142,73 @@ void TestAutoAndLinearWake() {
           out.speech == silence && out.linear_wake == silence, "auto reset leaked audio");
 }
 
+void TestIdleAlignmentAndResume() {
+    Config config;
+    config.mode = SpatialMode::kAuto;
+    config.linear_wake = true;
+    Frontend idle(config);
+    config.continuous_reference = true;
+    Frontend continuous(config);
+    Output a, b;
+    std::minstd_rand rng(32);
+    PcmFrame mic{}, render{}, silence{};
+    for (int frame = 0; frame < 280; ++frame) {
+        const bool playing = (frame >= 137 && frame < 155) || frame >= 240;
+        for (std::size_t i = 0; i < mic.size(); ++i) {
+            mic[i] = frame < 120 ? int(rng() % 7) - 3 : int(rng() % 4001) - 2000;
+            render[i] = playing ? int(rng() % 2001) - 1000 : 0;
+        }
+        Check(idle.Process(mic, mic, render, 0, a), "idle AEC transition");
+        Check(continuous.Process(mic, mic, render, 0, b), "continuous AEC transition");
+        if (frame < 137 || (frame >= 190 && frame < 240)) {
+            const bool aligned = a.wake == b.wake || Correlation(a.wake, b.wake) > 0.999;
+            Check(aligned && a.reference_mic == b.reference_mic,
+                  "idle bypass shifted the wake or reference timeline");
+            Check(!a.diagnostics.linear_valid && a.linear_wake == silence,
+                  "idle frame leaked the last linear output");
+        }
+        if (frame == 137 || frame == 240) {
+            Check(a.diagnostics.render_active && !a.diagnostics.linear_valid,
+                  "AEC missed the first render frame");
+            Check(Correlation(a.speech, b.speech) > 0.95, "resume lost the speech overlap");
+        }
+    }
+    config.continuous_reference = false;
+    Frontend fresh(config);
+    Check(fresh.Process({}, {}, {}, 0, b) && fresh.Process({}, {}, render, 0, b), "fresh AEC");
+    Check(idle.Reset() && idle.Process({}, {}, {}, 0, a), "reset into idle");
+    Check(a.speech == silence && a.wake == silence && a.reference_mic == silence,
+          "reset retained previous capture");
+    Check(idle.Process({}, {}, render, 0, a) && a.speech == b.speech && a.wake == b.wake,
+          "resume replayed pre-reset speech");
+}
+
+void TestAutoInitialization() {
+    Beamformer spatial(SpatialMode::kAuto);
+    Diagnostics state;
+    state.primary_ok = state.secondary_ok = true;
+    state.learning = Learning::Target;
+    FloatFrame a{}, b{}, beam{}, reference{}, speech{};
+    std::minstd_rand rng(28);
+    for (int frame = 0; frame < 150; ++frame) {
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            // A short, loud arrival halfway through learning must not
+            // hide the much softer speech that follows initialization.
+            const float level = frame >= 40 && frame < 55 ? 1500.f : frame >= 110 ? 35.f : 0.f;
+            const float voice = level * (int(rng() % 201) - 100) / 100.f;
+            a[i] = (voice + int(rng() % 7) - 3) / 32768.f;
+            b[i] = (voice + int(rng() % 9) - 4) / 32768.f;
+        }
+        spatial.Process(a, b, state, beam, reference, &speech);
+        if (frame == 80) Check(!state.weights_ready, "uninitialized spatial weights");
+    }
+    Check(state.warmup_frames == 100 && spatial.QuietRoom() && state.weights_ready,
+          "first burst trained as permanent background");
+    spatial.Reset();
+    spatial.Process(a, b, state, beam, reference, &speech);
+    Check(!state.warmup_frames && !spatial.QuietRoom() && !state.weights_ready, "stale initialization");
+}
+
 void TestQuietFailover() {
     Config config;
     config.mode = SpatialMode::kAuto;
@@ -267,6 +335,74 @@ void TestQuietDoubleTalk() {
     std::cout << "quiet double talk: echo=" << echo << " near=" << voice << '\n';
 }
 
+void TestPlaybackSpeech(double amplitude) {
+    Config config;
+    config.mode = SpatialMode::kAuto;
+    config.capture_gain_db = 6.0206f;
+    config.linear_wake = true;
+    Frontend afe(config);
+    Output output;
+    PcmFrame a{}, b{}, render{};
+    constexpr double step = 6.283185307179586 / kSampleRate;
+    auto music = [](int t) {
+        return 1500 * std::sin(step * 331 * t) + 900 * std::cos(step * 530 * t);
+    };
+    std::minstd_rand rng(281);
+    double in_phase = 0, quadrature = 0, echo = 0, tail = 0;
+    for (int frame = 0; frame < 450; ++frame) {
+        for (std::size_t i = 0; i < kFrameSamples; ++i) {
+            const int t = int(frame * kFrameSamples + i);
+            const double voice = frame < 250 || frame >= 400 ? 0. : amplitude * std::sin(step * 1017 * t);
+            render[i] = std::lround(music(t));
+            a[i] = std::lround(music(t - 45) * .02 + voice + int(rng() % 7) - 3);
+            b[i] = std::lround(music(t - 47) * .02 + voice + int(rng() % 7) - 3);
+        }
+        Check(afe.Process(a, b, render, 2, output, 5, true), "playback speech frame");
+        if (frame >= 200 && frame < 250) echo += Energy(output.speech);
+        // Allow the 250 ms speech hold and processing latency to expire.
+        if (frame >= 440) tail += Energy(output.speech);
+        if (frame < 300 || frame >= 400) continue;
+        for (std::size_t i = 0; i < kFrameSamples; ++i) {
+            const double phase = step * 1017 * (frame * kFrameSamples + i);
+            in_phase += output.speech[i] * std::cos(phase);
+            quadrature += output.speech[i] * std::sin(phase);
+        }
+    }
+    const double rms = std::sqrt(echo / (50 * kFrameSamples));
+    const double voice = 2 * std::hypot(in_phase, quadrature) / (100 * kFrameSamples);
+    std::cout << "music speech residual=" << rms << " voice=" << voice << '\n';
+    Check(std::sqrt(tail / (10 * kFrameSamples)) < 32, "speech recovery retained playback");
+    Check(rms < 32 && voice > 6 * rms && voice > 5 * amplitude, "playback speech missing or echo leaked");
+}
+
+// With independent low-level noise and a common broadband onset, the
+// first spatial hop must still contain both preceding analysis windows.
+void TestSpectralResume() {
+    Beamformer spatial(SpatialMode::kMvdr);
+    Diagnostics state;
+    state.primary_ok = state.secondary_ok = true;
+    state.learning = Learning::Target;
+    FloatFrame a{}, b{}, beam{}, reference{};
+    std::minstd_rand rng(117);
+    for (int frame = 0; frame < 220; ++frame) {
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const int voice = frame >= 165 ? int(rng() % 4001) - 2000 : 0;
+            a[i] = (voice + int(rng() % 21) - 10) / 32768.f;
+            b[i] = (voice + int(rng() % 21) - 10) / 32768.f;
+        }
+        spatial.Process(a, b, state, beam, reference);
+        if (!state.weights_ready) continue;
+        double error = 0, power = 0;
+        for (std::size_t i = 0; i < beam.size(); ++i) {
+            error += std::pow(beam[i] - reference[i], 2);
+            power += reference[i] * reference[i];
+        }
+        Check(power > 0 && error < 0.001 * power, "missing overlap when spectral beam resumed");
+        return;
+    }
+    Check(false, "spectral beam did not resume");
+}
+
 void TestWeakPair() {
     Beamformer spatial(SpatialMode::kAuto);
     Diagnostics state;
@@ -296,6 +432,135 @@ void TestWeakPair() {
     Check(beam == reference && !state.sum_mix, "weak mix survived a failed mic");
 }
 
+void TestNoisyPrimary() {
+    Beamformer spatial(SpatialMode::kAuto);
+    Diagnostics state;
+    state.primary_ok = state.secondary_ok = true;
+    state.learning = Learning::Target;
+    FloatFrame a{}, b{}, beam{}, reference{}, speech{};
+    std::minstd_rand rng(452);
+    auto noise = [&] { return (int(rng() % 2001) - 1000) / 1000.f / 32768.f; };
+    for (int frame = 0; frame < 195; ++frame) {
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            a[i] = noise() * 20.f;
+            b[i] = noise() * 5.f;
+        }
+        spatial.Process(a, b, state, beam, reference, &speech);
+        if (frame >= 180) {
+            double power = 0;
+            for (float sample : speech) power += std::pow(32768.f * sample, 2);
+            Check(power < 16 * speech.size(), "loud noise leaked between words");
+            Check(!spatial.HasSharedVoice(), "unequal background detected as speech");
+        }
+    }
+    state.learning = Learning::Playback;
+    spatial.Process(a, b, state, beam, reference, &speech);
+    Check(beam == speech, "noise selection leaked into playback");
+    state.learning = Learning::BadPair;
+    state.secondary_ok = false;
+    spatial.Process(a, b, state, beam, reference, &speech);
+    Check(beam == speech, "failed quiet channel was selected");
+}
+
+void TestSpeechImpact() {
+    Beamformer spatial(SpatialMode::kAuto);
+    Diagnostics state;
+    state.primary_ok = state.secondary_ok = true;
+    state.learning = Learning::Target;
+    FloatFrame a{}, b{}, beam{}, reference{}, speech{};
+    std::minstd_rand rng(259);
+    for (int frame = 0; frame < 219; ++frame) {
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const float voice = frame < 170 ? 0.f : (i % 4 < 2 ? 15.f : -15.f);
+            const float knock = frame >= 210 && frame < 214 ? int(rng() % 1201) - 600 : 0.f;
+            a[i] = (voice + int(rng() % 17) - 8 + knock) / 32768.f;
+            b[i] = (voice + int(rng() % 17) - 8) / 32768.f;
+        }
+        spatial.Process(a, b, state, beam, reference, &speech);
+        if (frame == 205) Check(spatial.HasSharedDetail(), "coherent consonant rejected");
+        if (frame == 213) {
+            double before = 0, after = 0;
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                before += reference[i] * reference[i];
+                after += speech[i] * speech[i];
+            }
+            Check(!spatial.HasSharedDetail(), "impact detected as a shared consonant");
+            Check(after > 1e-5 && after < before * 0.05, "one-sided impulse replaced speech");
+        }
+    }
+    spatial.Reset();
+    Check(!spatial.HasSharedDetail(), "detail guard survived reset");
+}
+
+void TestSpeechSelection(bool noisy_primary, bool quiet = false) {
+    Beamformer spatial(SpatialMode::kAuto);
+    Diagnostics state;
+    state.primary_ok = state.secondary_ok = true;
+    state.learning = Learning::Target;
+    FloatFrame a{}, b{}, beam{}, reference{}, speech{};
+    std::minstd_rand rng(149);
+    double mixed_error = 0, speech_error = 0;
+    auto noise = [&] { return (int(rng() % 2001) - 1000) / 1000.f; };
+    for (int frame = 0; frame < 250; ++frame) {
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const float voice = frame < 180 ? 0.f : (i % 20 < 10 ? 20.f : -20.f);
+            const float high = quiet ? 3.f : 20.f;
+            const float low = quiet ? 1.35f : 4.f;
+            a[i] = (voice + (noisy_primary ? high : low) * noise()) / 32768.f;
+            b[i] = (voice + (noisy_primary ? low : high) * noise()) / 32768.f;
+        }
+        spatial.Process(a, b, state, beam, reference, &speech);
+        if (frame < 180) Check(!spatial.HasSharedVoice(), "noise triggered speech recovery");
+        if (frame < 210) continue;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const float voice = i % 20 < 10 ? 20.f : -20.f;
+            mixed_error += std::pow(32768.f * beam[i] - voice, 2);
+            speech_error += std::pow(32768.f * speech[i] - voice, 2);
+        }
+    }
+    if (quiet && !noisy_primary) {
+        Check(speech_error <= mixed_error * 1.01, "clean primary replaced by noisier secondary");
+    } else {
+        Check(speech_error < mixed_error * 0.6, "cleaner mic did not improve speech");
+    }
+    state.learning = Learning::Playback;
+    spatial.Process(a, b, state, beam, reference, &speech);
+    Check(!spatial.HasSharedVoice() && beam == speech, "speech selection leaked into playback");
+    spatial.Reset();
+    Check(!spatial.HasSharedVoice(), "shared speech survived reset");
+}
+
+void TestQuietPreference(bool noisy_primary) {
+    Beamformer spatial(SpatialMode::kAuto);
+    Diagnostics state;
+    state.primary_ok = state.secondary_ok = true;
+    state.learning = Learning::Target;
+    FloatFrame a{}, b{}, beam{}, reference{}, speech{};
+    std::minstd_rand rng(785);
+    double speech_error = 0, beam_error = 0;
+    for (int frame = 0; frame < 200; ++frame) {
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            // A 2 dB difference is below the former 2:1 SNR gate.
+            const float voice = frame < 130 ? 0.f : (i % 20 < 10 ? 20.f : -20.f);
+            const float x = (int(rng() % 201) - 100) / 100.f;
+            const float y = (int(rng() % 201) - 100) / 100.f;
+            a[i] = (voice + x * (noisy_primary ? 2.5f : 2.f)) / 32768.f;
+            b[i] = (voice + y * (noisy_primary ? 2.f : 2.5f)) / 32768.f;
+        }
+        spatial.Process(a, b, state, beam, reference, &speech);
+        if (frame < 160) continue;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const float clean = (i % 20 < 10 ? 20.f : -20.f) / 32768.f;
+            speech_error += std::pow(speech[i] - clean, 2);
+            beam_error += std::pow(beam[i] - clean, 2);
+        }
+    }
+    // The reference beam already favors the primary. Bound any change
+    // when it is cleaner and require an improvement when it is noisier.
+    Check(speech_error < beam_error * (noisy_primary ? 0.9 : 1.01),
+          "small quiet SNR advantage ignored");
+}
+
 void TestDirectionalBackground(float level) {
     Beamformer spatial(SpatialMode::kAuto);
     Diagnostics state;
@@ -314,8 +579,10 @@ void TestDirectionalBackground(float level) {
             last = background;
         }
         spatial.Process(a, b, state, beam, reference, &speech);
+        if (frame < 100) Check(!spatial.FilteredLowNoise(), "untrained background");
         if (frame < 190) continue;
         separate |= speech != beam;
+        Check(!spatial.FilteredLowNoise(), "continuous background mistaken for a quiet gap");
         Check(state.sum_mix == 0.f, "raw microphones reintroduced the directional background");
         for (std::size_t i = 0; i < a.size(); ++i) {
             input += reference[i] * reference[i];
@@ -324,12 +591,73 @@ void TestDirectionalBackground(float level) {
     }
     Check(separate == (level < 1.f), "weak compensation was not isolated to speech");
     Check(filtered < 0.7 * input, "persistent directional noise was not attenuated");
+    const auto after_gap = [&] {
+        const FloatFrame silence{};
+        for (int i = 0; i < 5; ++i) spatial.Process(silence, silence, state, beam, reference);
+        for (int i = 0; i < 10; ++i) spatial.Process(a, b, state, beam, reference);
+    };
+    after_gap();
+    Check(spatial.FilteredLowNoise() == (level < 1.f), "directional noise level after gap");
+    for (int i = 0; i < 310; ++i) spatial.Process(a, b, state, beam, reference);
+    Check(!spatial.FilteredLowNoise(), "quiet gap never expired");
+    after_gap();
+    Check(spatial.FilteredLowNoise() == (level < 1.f), "second gap did not rearm recovery");
+    state.learning = Learning::Playback;
+    spatial.Process(a, b, state, beam, reference, &speech);
+    Check(!spatial.FilteredLowNoise(), "background recovery leaked into playback");
+    state.learning = Learning::Target;
+    for (int i = 0; i < 10; ++i) spatial.Process(a, b, state, beam, reference);
+    Check(!spatial.FilteredLowNoise(), "reused a quiet gap from before playback");
     spatial.Reset();
+    Check(!spatial.FilteredLowNoise(), "background recovery survived reset");
     for (int frame = 0; frame < 220; ++frame) {
         for (auto& x : a) x = (int(rng() % 401) - 200) / 32768.f;
         spatial.Process(a, a, state, beam, reference);
     }
     Check(beam == reference, "identical microphone inputs were cancelled");
+    Check(!spatial.FilteredLowNoise(), "identical pair enabled background recovery");
+}
+
+void TestDirectionalSpeechDetail() {
+    // Measure a weak 3.2 kHz component shared by both microphones over a
+    // settled background arriving one sample later on the second channel.
+    // Use both quadratures so the denoiser's overlap delay cancels out.
+    constexpr double step = 6.283185307179586 * 3200 / kSampleRate;
+    Config config;
+    config.mode = SpatialMode::kAuto;
+    config.has_reference = false;
+    Frontend dry(config), moderate(config), strong(config);
+    PcmFrame a{}, b{}, silence{};
+    std::minstd_rand rng(924);
+    int last = 0;
+    std::array<double, 3> sine{}, cosine{};
+    for (int frame = 0; frame < 233; ++frame) {
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const int noise = int(rng() % 401) - 200;
+            const int voice = frame >= 200 && frame < 232 ? std::lround(4 * std::sin(step * i)) : 0;
+            a[i] = std::lround(0.05 * (noise + int(rng() % 161) - 80)) + voice;
+            b[i] = std::lround(0.05 * (last + int(rng() % 161) - 80)) + voice;
+            if (frame >= 100 && frame < 110) a[i] = b[i] = 0;
+            last = noise;
+        }
+        std::array<Output, 3> out;
+        Check(dry.Process(a, b, silence, 0, out[0], 5) &&
+              moderate.Process(a, b, silence, 2, out[1], 5) &&
+              strong.Process(a, b, silence, 4, out[2], 5), "directional speech processing failed");
+        Check(out[0].wake == out[1].wake && out[0].wake == out[2].wake,
+              "directional speech recovery changed wake audio");
+        if (frame < 205) continue;
+        for (std::size_t j = 0; j < out.size(); ++j) {
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                const double sample = out[j].speech[i] / out[j].speech_gain;
+                sine[j] += sample * std::sin(step * i);
+                cosine[j] += sample * std::cos(step * i);
+            }
+        }
+    }
+    const double reference = std::hypot(sine[0], cosine[0]);
+    Check(std::hypot(sine[1], cosine[1]) > 0.77 * reference, "weak speech detail over-suppressed");
+    Check(std::hypot(sine[2], cosine[2]) < 0.70 * reference, "strong suppression bypassed");
 }
 
 void TestOffAxisSum() {
@@ -500,6 +828,30 @@ PcmFrame Tone(int amplitude) {
     return frame;
 }
 
+void TestCaptureGain() {
+    Config config;
+    config.mode = SpatialMode::kAuto;
+    config.has_reference = false;
+    Frontend base(config);
+    config.capture_gain_db = 6.0206f;  // double amplitude
+    Frontend calibrated(config);
+    Output x, y;
+    for (int i = 0; i < 60; ++i) {
+        const auto mic = Tone(100);
+        auto amplified = mic;
+        for (auto& s : amplified) s *= 2;
+        Check(base.Process(mic, mic, {}, 0, x) &&
+              calibrated.Process(amplified, amplified, {}, 0, y), "capture gain processing");
+        for (std::size_t j = 0; j < kFrameSamples; ++j)
+            Check(std::abs(x.wake[j] - y.wake[j]) <= 1 && std::abs(x.speech[j] - y.speech[j]) <= 1,
+                  "hardware gain changed AFE levels");
+    }
+    config.capture_gain_db = -1.f;
+    Check(!config.Valid(), "negative PDM gain accepted");
+    config.capture_gain_db = 25.f;
+    Check(!config.Valid(), "out-of-range PDM gain accepted");
+}
+
 void TestWakeGainAcrossCommand() {
     GainControl wake(GainControl::Target::kWake);
     const auto process = [&](int amplitude, int frames, bool playback = false) {
@@ -621,6 +973,162 @@ void TestFarFieldGain() {
     }
 }
 
+void TestChimeSpeechGain() {
+    GainControl speech(GainControl::Target::kFarFieldSpeech);
+    GainControl control(GainControl::Target::kFarFieldSpeech);
+    std::array<float, kFrameSamples> samples{};
+    PcmFrame a{}, b{};
+    float before = 0.f;
+    for (int i = 0; i < 160; ++i) {
+        const auto pcm = Tone(i < 120 ? 2 : 10);
+        for (std::size_t j = 0; j < samples.size(); ++j) samples[j] = pcm[j] / 32768.f;
+        before = speech.Process(samples, false, a);
+        control.Process(samples, false, b);
+    }
+    auto soft = samples;
+    for (auto& x : soft) x *= 0.25f;
+    Check(speech.NeedsCueProtection(soft), "missed weak speech at cue onset");
+    auto loud = samples;
+    for (auto& x : loud) x *= 10.f;
+    Check(!speech.NeedsCueProtection(loud), "reintroduced noise into clear speech");
+    auto manual = speech;
+    manual.SetSpeechBoostDb(5);
+    for (int i = 0; i < 12; ++i) manual.Process(samples, false, b);
+    const float manual_before = manual.Process(samples, false, b);
+    auto short_gap = manual;
+    const float manual_cue = manual.Process(samples, true, b, true);
+    Check(manual_cue > 0.9f * manual_before && manual_cue <= manual_before,
+          "manual gain jumped or collapsed at cue onset");
+    auto late = speech;
+    late.SetSpeechBoostDb(5);
+    auto silent = samples;
+    silent.fill(0.f);
+    for (int i = 0; i < 45; ++i) late.Process(silent, true, b, true);
+    Check(!late.HasLateSpeech(), "quiet cue opened the speech path");
+    const float onset = late.Process(samples, true, b, true);
+    Check(late.HasLateSpeech(), "missed onset in quiet cue tail");
+    for (int i = 0; i < 15; ++i) late.Process(samples, true, b, true);
+    for (int i = 0; i < 24; ++i) {
+        const float next = late.Process(samples, false, b);
+        Check(next <= onset * 1.05f, "late command gain jumped after cue");
+    }
+    for (int i = 0; i < 40; ++i) late.Process(silent, false, b);
+    for (int i = 0; i < 30; ++i) late.Process(samples, false, b);
+    Check(!late.HasLateSpeech(), "late speech leaked across a pause");
+    Check(late.Process(samples, false, b) > onset * 1.5f, "gain stayed capped after pause");
+    auto joined = speech;
+    for (int i = 0; i < 3; ++i) joined.Process(silent, false, b);
+    for (int i = 0; i < 8; ++i) joined.Process(silent, true, b, true);
+    for (int i = 0; i < 10; ++i) joined.Process(samples, true, b, true);
+    Check(joined.Process(samples, true, b, true) >= before * 0.49f,
+          "short consonant gap lost pre-cue gain");
+    Check(!joined.HasLateSpeech(), "joined speech treated as late speech");
+    for (int i = 0; i < 13; ++i) short_gap.Process(silent, true, b, true);
+    for (int i = 0; i < 10; ++i) short_gap.Process(samples, true, b, true);
+    Check(short_gap.Process(samples, true, b, true) >= manual_before * 0.9f,
+          "short gap lost the original boosted speech gain");
+
+    // A player can queue the cue well before the first render sample.
+    auto queued = speech, echo = speech, expired = speech;
+    for (auto* test : {&queued, &echo, &expired}) {
+        for (int i = 0; i < 3; ++i) test->Process(silent, false, b);
+        for (int i = 0; i < 19; ++i) test->Process(silent, true, b, true, test == &echo && i == 16);
+    }
+    for (int i = 0; i < 14; ++i) expired.Process(silent, true, b, true);
+    for (int i = 0; i < 10; ++i) {
+        queued.Process(samples, true, b, true, i >= 3);
+        echo.Process(samples, true, b, true);
+        expired.Process(samples, true, b, true);
+    }
+    const float resumed = queued.Process(samples, true, b, true);
+    Check(queued.HasJoinedSpeech() && !echo.HasJoinedSpeech() && !expired.HasJoinedSpeech(),
+          "wrong speech protection state after queued cue");
+    Check(resumed > 1.5f * echo.Process(samples, true, b, true), "cue echo reopened pending gain");
+    Check(resumed > 1.5f * expired.Process(samples, true, b, true), "pending gain survived timeout");
+    queued.Process(samples, true, b, false);
+    Check(!queued.HasJoinedSpeech(), "speech protection leaked into music");
+    auto gap = speech;
+    auto quiet = samples;
+    for (auto& x : quiet) x *= 0.2f;
+    const float after_gap = gap.Process(quiet, true, b, true);
+    Check(after_gap < before * 0.49f, "wake history alone boosted the cue");
+    for (int i = 0; i < 20; ++i) gap.Process(quiet, false, b);
+    Check(!gap.NeedsCueProtection(soft), "stale speech triggered cue protection");
+    for (int i = 0; i < 100; ++i) {
+        const float held = speech.Process(samples, true, a, true);
+        control.Process(samples, true, b);
+        if (i < 25)
+            Check(held >= before * 0.49f && held <= before, "chime attenuated the leading syllable");
+        // The steady test tone eventually becomes the estimated noise.
+        // The noise limit must override the held speech gain at that point.
+        if (i >= 60) Check(held < before * 0.4f, "chime gain bypassed the noise ceiling");
+    }
+    Check(Energy(a) > Energy(b), "speech gain fell to the playback level");
+    samples[0] = 0.99f;
+    speech.Process(samples, true, a, true);
+    Check(a[0] <= 31130, "chime speech exceeded peak limit");
+    control.Process(samples, true, b);
+    samples[0] = 0.f;
+    speech.Process(samples, true, a);
+    control.Process(samples, true, b);
+    Check(a == b, "cue gain carried over to music");
+    speech.Reset();
+    control.Reset();
+    speech.Process(samples, true, a, true);
+    control.Process(samples, true, b);
+    Check(a == b, "cold cue increased background gain");
+}
+
+void TestSpeechDynamics() {
+    SpeechDynamics dynamics;
+    SpeechDynamics::Frame clean{};
+    Output out;
+    out.diagnostics.primary_ok = out.diagnostics.secondary_ok = true;
+    out.wake.fill(17);
+    out.linear_wake.fill(-32);
+    const auto wake = out.wake;
+    const auto linear = out.linear_wake;
+    auto frame = [&](int amplitude, bool cue = false, bool render = false) {
+        out.speech.fill(amplitude);
+        out.speech_gain = 96.f;
+        out.playback_active = cue || out.diagnostics.player_active;
+        dynamics.Process(out, clean, cue, render);
+        Check(out.wake == wake && out.linear_wake == linear, "speech processing modified wake");
+        return out.speech.back();
+    };
+
+    frame(600);
+    for (int i = 0; i < 29; ++i) Check(frame(20) == 20, "short pause attenuated");
+    for (int i = 0; i < 20; ++i) frame(20);
+    Check(frame(20) == 10, "idle tail not reduced");
+    Check(frame(200) == 200 && frame(20) == 20, "quiet tail clipped next syllable");
+
+    frame(120, true);
+    for (int i = 0; i < 8; ++i) frame(60, true, true);
+    const int gap = frame(60, true);
+    Check(gap > 0 && gap < 30, "cue gap expansion");
+    Check(frame(400, true) > 390, "joined syllable recovery");
+    out.diagnostics.player_active = true;
+    Check(frame(60) == 60, "cue adjustment leaked into music");
+    out.diagnostics.player_active = false;
+
+    frame(200, true);
+    Check(frame(40, true, true) == 40, "strong overlap attenuated");
+    dynamics = {};
+    clean.fill(10.f / 32768.f);
+    for (int i = 0; i < 15; ++i) frame(20, true);
+    Check(frame(20, true, true) == 20, "cue treated as delayed speech");
+    for (int i = 0; i < 6; ++i) Check(frame(192) == 192, "cue tail reopened early");
+    Check(frame(192) == 288 && out.speech_gain == 48.f, "delayed detail and gain cap");
+    out.diagnostics.secondary_ok = false;
+    Check(frame(192) == 192, "failed pair retained delayed mix");
+    out.diagnostics.secondary_ok = true;
+    Check(frame(192) == 192, "stale delayed mix on recovery");
+
+    for (int i = 0; i < 15; ++i) frame(20, true);
+    for (int i = 0; i < 10; ++i) Check(frame(192) == 192, "missing loopback triggered mix");
+}
+
 void TestAutomaticGain() {
     GainControl gain(GainControl::Target::kSpeech);
     const auto process = [&](int amplitude, int frames, bool playback = false) {
@@ -660,15 +1168,30 @@ int main() {
         }
         TestPlaybackStartAndRecovery();
         TestAutoAndLinearWake();
+        TestIdleAlignmentAndResume();
+        TestAutoInitialization();
         TestQuietFailover();
         TestQuietPlayback();
         TestQuietPlaybackAfterPeak();
         TestQuietDoubleTalk();
 
+        TestPlaybackSpeech(28);
+        TestPlaybackSpeech(14);
+        TestSpectralResume();
         TestWeakPair();
+        TestNoisyPrimary();
+        TestSpeechImpact();
+        TestSpeechSelection(true);
+        TestSpeechSelection(false);
+        TestSpeechSelection(true, true);
+        TestSpeechSelection(false, true);
+        TestQuietPreference(true);
+        TestQuietPreference(false);
         TestDirectionalBackground(1.f);
         TestDirectionalBackground(0.05f);
+        TestDirectionalSpeechDetail();
         TestOffAxisSum();
+        TestCaptureGain();
         TestCalibration();
         TestMvdrAndPlaybackHold(SpatialMode::kMvdr);
         TestMvdrAndPlaybackHold(SpatialMode::kAuto);
@@ -681,6 +1204,8 @@ int main() {
         TestSpeechBoost();
         TestFarFieldGain();
         TestAutomaticGain();
+        TestSpeechDynamics();
+        TestChimeSpeechGain();
         TestWakeGainAcrossCommand();
         TestAutoWakeGain();
         return EXIT_SUCCESS;

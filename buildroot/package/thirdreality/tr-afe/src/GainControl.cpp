@@ -35,7 +35,23 @@ void GainControl::SetSpeechBoostDb(int db) noexcept {
     speech_boost_ = RmsFromDbfs(static_cast<float>(db));
 }
 
+bool GainControl::NeedsCueProtection(const std::array<float, kFrameSamples>& speech) const noexcept {
+    // A consonant can begin before the three-frame onset confirmation.
+    // Keep normal suppression for strong vowels, allowing 6 dB over
+    // the speech target for variation across individual 10 ms frames.
+    if (!hold_frames_ && !onset_frames_) return false;
+    float power = 0.f;
+    for (const float x : speech) power += x * x;
+    return std::sqrt(power / kFrameSamples) * applied_gain_ < 2.f * profile_.speech_rms;
+}
+
 void GainControl::Reset() noexcept {
+    in_chime_ = false;
+    pending_gain_ = 0.f;
+    resume_frames_ = 0;
+    cue_quiet_frames_ = late_voice_frames_ = 0;
+    late_voice_limit_ = 0.f;
+    chime_floor_ = 0.f;
     noise_blocks_.fill(kInitialNoiseRms);
     noise_index_ = 0;
     // A fresh noise window can misclassify steady background as speech.
@@ -118,6 +134,16 @@ float GainControl::Update(float rms, float peak, bool playback_active) noexcept 
     if (boost_warmup_) --boost_warmup_;
     const float base_start = std::min(unboosted_gain_, limit);
     unboosted_gain_ = std::min({gain_, limit, base_start + 0.1f * gain_});
+    // A command may already be in progress when the wake cue starts.
+    // Hold the previous gain without reapplying manual boost. Never learn a
+    // boost from the cue itself, and keep the noise and peak limits.
+    if (playback_active && chime_floor_ > 0.f) {
+        const float floor_limit = RmsFromDbfs(-44.f) / noise_rms_;
+        const float desired_gain = std::max(unboosted_gain_, std::min(chime_floor_, floor_limit));
+        const float start = std::min(applied_gain_, limit);
+        applied_gain_ = std::min({desired_gain, limit, start + 0.1f * desired_gain});
+        return start;
+    }
     const float boost = SpeechBoost(speech, playback_active);
     if (boost == 1.f) {
         applied_gain_ = unboosted_gain_;
@@ -131,7 +157,8 @@ float GainControl::Update(float rms, float peak, bool playback_active) noexcept 
 
 template <typename Sample>
 void GainControl::ProcessBlock(const Sample* input, std::size_t length, float input_scale,
-                               bool playback_active, std::int16_t* output) noexcept {
+                               bool playback_active, std::int16_t* output, bool cleaned_chime,
+                               bool cue_render) noexcept {
     float power = 0.f, peak = 0.f;
     for (std::size_t i = 0; i < length; ++i) {
         const float sample = input[i] * input_scale;
@@ -139,7 +166,60 @@ void GainControl::ProcessBlock(const Sample* input, std::size_t length, float in
         peak = std::max(peak, std::abs(sample));
     }
     // Keep the same 10 ms normalization and gain ramp for a short final block.
-    const float start = Update(std::sqrt(power / kFrameSamples), peak, playback_active);
+    const float rms = std::sqrt(power / kFrameSamples);
+    const bool cue = playback_active && cleaned_chime && target_ == Target::kFarFieldSpeech;
+    constexpr unsigned pause = 30;  // 300 ms
+    constexpr unsigned short_gap = 15;  // 150 ms
+    const float resume_threshold = std::max(2.f * kMinVoiceRms, 2.2f * noise_rms_);
+    if (!cue) {
+        chime_floor_ = 0.f;
+        resume_frames_ = 0;
+    } else if (!in_chime_) {
+        // The wake word alone can leave the speech detector in its hold
+        // interval. Require fresh near-end energy at the cue boundary.
+        const bool overlap = hold_frames_ && rms >= resume_threshold;
+        chime_floor_ = overlap ? applied_gain_ : 0.f;
+        // A stop consonant can straddle the boundary. Remember the
+        // pre-cue gain briefly, but never apply it based on history alone.
+        pending_gain_ = applied_gain_;
+        resume_frames_ = !overlap && !cue_render && hold_frames_ >= kVoiceHoldFrames - 4 ? pause : 0;
+    } else if (cue_render) {
+        // Never reopen on an echo or a dip in the middle of the cue.
+        resume_frames_ = 0;
+    } else if (resume_frames_) {
+        --resume_frames_;
+        if (rms >= resume_threshold) {
+            // Preserve the original gain across short consonant gaps.
+            // For a longer gap, limit recovery to 3.5 dB above playback.
+            chime_floor_ = pause - resume_frames_ <= short_gap
+                ? pending_gain_ : std::min(pending_gain_, 1.5f * unboosted_gain_);
+            resume_frames_ = 0;
+        }
+    }
+    // A command can start in the quiet tail of a cleaned cue. Keep the
+    // gain at its onset through the first phrase, so leaving playback
+    // doesn't add manual or automatic boost halfway through a word.
+    if (cue && !in_chime_) {
+        cue_quiet_frames_ = 0;
+        late_voice_frames_ = 0;
+    }
+    if (cue && cue_quiet_frames_ < pause) {
+        cue_quiet_frames_ = rms < kMinVoiceRms ? cue_quiet_frames_ + 1 : 0;
+    } else if (cue && !late_voice_frames_ && rms >= std::max(kMinVoiceRms, noise_rms_ * 2.2f)) {
+        late_voice_limit_ = applied_gain_;
+        late_voice_frames_ = 100;
+    }
+    in_chime_ = cue;
+    float start = Update(rms, peak, playback_active);
+    if (late_voice_frames_) {
+        if ((playback_active && !cue) || (!cue && !hold_frames_ && !onset_frames_)) {
+            late_voice_frames_ = 0;
+        } else {
+            --late_voice_frames_;
+            start = std::min(start, late_voice_limit_);
+            applied_gain_ = std::min(applied_gain_, late_voice_limit_);
+        }
+    }
     const float step = (applied_gain_ - start) / kFrameSamples;
     for (std::size_t i = 0; i < length; ++i) {
         const float gain = start + step * (i + 1);
@@ -157,8 +237,8 @@ float GainControl::Process(std::int16_t* pcm, std::size_t count, bool playback_a
 }
 
 float GainControl::Process(const std::array<float, kFrameSamples>& input,
-                           bool playback_active, PcmFrame& output) noexcept {
-    ProcessBlock(input.data(), input.size(), 1.f, playback_active, output.data());
+                           bool playback_active, PcmFrame& output, bool cleaned_chime, bool cue_render) noexcept {
+    ProcessBlock(input.data(), input.size(), 1.f, playback_active, output.data(), cleaned_chime, cue_render);
     return applied_gain_;
 }
 

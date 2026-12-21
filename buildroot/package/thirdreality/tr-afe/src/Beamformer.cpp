@@ -8,6 +8,7 @@ namespace tr_afe {
 namespace {
 constexpr float kPi = 3.14159265358979323846f;
 constexpr int kNoiseWarmupFrames = 150;
+constexpr int kAutoWarmupFrames = 100;
 constexpr int kMaxBurstFrames = 300;
 constexpr int kUpdateFrames = 8;
 constexpr int kTargetReleaseFrames = 20;
@@ -42,11 +43,18 @@ void Beamformer::ResetStatistics() {
     fast_.fill({});
     target_.fill({});
     weights_.fill({});
+    pending_count_ = pending_next_ = 0;
     noise_frames_ = 0;
     quiet_frames_ = 0;
+    quiet_window_hold_ = 0;
     loud_frames_ = 0;
     ready_ = false;
+    quiet_room_ = low_noise_ = initialized_ = false;
     directional_ = false;
+    shared_voice_ = false;
+    shared_detail_ = false;
+    impulse_mix_ = speech_mix_ = preference_ = quiet_bias_ = 0.f;
+    noisy_primary_ = false;
 }
 
 void Beamformer::Reset() {
@@ -127,16 +135,54 @@ Beamformer::Covariance Beamformer::BinCovariance(int bin) const {
 }
 
 void Beamformer::Learn() {
-    float fast_power = 0.f;
-    float noise_power = 0.f;
+    float fast_a = 0.f, fast_b = 0.f, noise_a = 0.f, noise_b = 0.f;
+    float power = 0.f;
     for (int k = kFirstVoiceBin; k <= kLastVoiceBin; ++k) {
-        Smooth(fast_[k], BinCovariance(k), kFastAlpha);
-        fast_power += fast_[k].aa + fast_[k].bb;
-        noise_power += noise_[k].aa + noise_[k].bb;
+        const auto sample = BinCovariance(k);
+        power += sample.aa + sample.bb;
+        Smooth(fast_[k], sample, kFastAlpha);
+        fast_a += fast_[k].aa;
+        fast_b += fast_[k].bb;
+        noise_a += noise_[k].aa;
+        noise_b += noise_[k].bb;
     }
 
-    if (noise_frames_ < kNoiseWarmupFrames) {
-        const float alpha = 1.f / ++noise_frames_;
+    // Three PCM counts of equivalent broadband noise. The Hann
+    // analysis window has half power. Require a quiet pair to finish
+    // initialization early. Latch that decision across speech onsets.
+    constexpr float floor = 3.f / 32768.f;
+    constexpr float min_noise = floor * floor * (kWindowSize / 2) *
+                                (kLastVoiceBin - kFirstVoiceBin + 1);
+    const bool automatic = mode_ == SpatialMode::kAuto;
+    const float floor_power = std::max(noise_a, noise_b);
+    if (automatic && noise_frames_ == kAutoWarmupFrames && floor_power < min_noise)
+        initialized_ = true;
+    // Hysteresis keeps small changes in the learned background from
+    // repeatedly restarting the AEC framer. A real render always wins.
+    quiet_room_ = initialized_ && automatic &&
+                  floor_power < (quiet_room_ ? 2.f : 1.f) * min_noise;
+    // Speech can raise the slow background estimate. Allow recovery up
+    // to 12 counts only after a quiet 30 ms window (1.5 counts RMS
+    // across the pair), for at most one burst. Otherwise the denoiser
+    // would also restore continuous fan noise and broadband hiss.
+    if (power < 0.5f * min_noise)
+        quiet_window_hold_ = kMaxBurstFrames;
+    else if (quiet_window_hold_ > 0)
+        --quiet_window_hold_;
+    low_noise_ = quiet_window_hold_ > 0 && floor_power < 16.f * min_noise;
+    if (!initialized_) {
+        // Downweight onsets and reject large bursts in a quiet room.
+        // Use one covariance weight for both mics and still advance the
+        // warmup clock if a sustained level change occurs.
+        float alpha = 1.f / ++noise_frames_;
+        initialized_ = noise_frames_ == kNoiseWarmupFrames;
+        if (automatic && noise_frames_ > 8 && floor_power < min_noise) {
+            const float limit = 4.f * (noise_a + noise_b);
+            if (limit > 1e-8f && power > limit) {
+                if (power > 4.f * limit) return;
+                alpha *= limit / power;
+            }
+        }
         for (int k = kFirstVoiceBin; k <= kLastVoiceBin; ++k) {
             Smooth(noise_[k], BinCovariance(k), alpha);
             fast_[k] = noise_[k];
@@ -144,6 +190,8 @@ void Beamformer::Learn() {
         return;
     }
 
+    const float fast_power = fast_a + fast_b;
+    const float noise_power = noise_a + noise_b;
     const bool loud = fast_power > kOnsetRatio * noise_power && fast_power > 1e-6f;
     loud_frames_ = loud ? std::min(loud_frames_ + 1, kMaxBurstFrames + 1) : 0;
     if (mode_ == SpatialMode::kAuto) {
@@ -157,6 +205,41 @@ void Beamformer::Learn() {
         }
     }
     const bool burst = loud_frames_ > 0 && loud_frames_ <= kMaxBurstFrames;
+    // Compare the voice band with each microphone's own background.
+    // Higher sensitivity alone must not make a channel win. Use the
+    // same settled noise estimates as the spatial filter.
+    shared_voice_ = false;
+    preference_ = 0.f;
+    if (mode_ == SpatialMode::kAuto && burst && loud_frames_ >= 3 &&
+        std::max(noise_a, noise_b) >= min_noise &&
+        noise_a > 1e-8f && noise_b > 1e-8f) {
+        const float a = fast_a / noise_a;
+        const float b = fast_b / noise_b;
+        shared_voice_ = std::min(a, b) > 1.5f;
+        const float advantage = std::max(a, b) / std::max(1.f, std::min(a, b));
+        // Retain the beam for similar SNR. Fade to the cleaner microphone
+        // over the next 6 dB rather than switching on each syllable.
+        const float weight = std::clamp((advantage - 2.f) / 6.f, 0.f, 1.f);
+        preference_ = b > a ? weight : -weight;
+    }
+    // With a low noise floor, compare the relative SNR of the two
+    // channels. A louder microphone alone must not win. Blend toward
+    // the better channel even for a small sustained advantage.
+    quiet_bias_ = 0.f;
+    if (mode_ == SpatialMode::kAuto && burst && loud_frames_ >= 3 &&
+        std::max(noise_a, noise_b) < min_noise &&
+        std::min(noise_a, noise_b) > min_noise / 64.f) {
+        const float a = fast_a / noise_a;
+        const float b = fast_b / noise_b;
+        if (std::min(a, b) > 2.f)
+            quiet_bias_ = std::clamp((b - a) / (a + b), -0.65f, 0.65f);
+    }
+    // The beam normally falls back to the primary between syllables.
+    // Avoid feeding its noise back into NS when the settled voice-band
+    // noise is >9 dB higher. A weak secondary may simply have lower gain.
+    noisy_primary_ = mode_ == SpatialMode::kAuto && noise_b >= min_noise * 0.25f &&
+                     noise_a > 8.f * noise_b &&
+                     (!loud || fast_b - noise_b >= 0.25f * (fast_a - noise_a));
     const bool update = burst && loud_frames_ % kUpdateFrames == 0;
     std::array<Weights, kLastVoiceBin - kFirstVoiceBin + 1> candidates;
     int supported_bins = 0;
@@ -191,7 +274,7 @@ void Beamformer::Learn() {
 
 bool Beamformer::FilterBackground() {
     if (mode_ != SpatialMode::kAuto || clean_frames_ < kWindowFrames ||
-        noise_frames_ < kNoiseWarmupFrames) return false;
+        !initialized_) return false;
 
     // Require correlation across a broad band. A single tone, diffuse
     // noise, and duplicate mic channels give no useful spatial contrast.
@@ -310,6 +393,7 @@ void Beamformer::UpdateSpectrum(bool pair_usable, Learning learning) {
     // Do not use the tail of a render or failed channel as a target.
     clean_frames_ = learning == Learning::Target ? std::min(clean_frames_ + 1, kWindowFrames) : 0;
     if (clean_frames_ == kWindowFrames) Learn();
+    else quiet_window_hold_ = 0;
     if (learning == Learning::Echo) {
         // Only update interference statistics, never steering, during render.
         for (int k = kFirstVoiceBin; k <= kLastVoiceBin; ++k) {
@@ -321,12 +405,33 @@ void Beamformer::UpdateSpectrum(bool pair_usable, Learning learning) {
                         std::conj(weights_[k].b) * b_[k];
     }
     directional_ = FilterBackground();
-    for (int k = 1; k < kFftSize / 2; ++k) {
-        synthesis_[kFftSize - k] = std::conj(synthesis_[k]);
+    // Keep learning even when neither spectral path contributes to
+    // this hop. Save only the positive bins until their overlap is needed.
+    constexpr int depth = kWindowFrames - 1;
+    if (!ready_ && !directional_ && mvdr_mix_ == 0.f) {
+        std::copy_n(synthesis_.begin(), kBins, pending_[pending_next_].begin());
+        pending_next_ = (pending_next_ + 1) % depth;
+        pending_count_ = std::min(depth, pending_count_ + 1);
+        return;
     }
-    Transform(synthesis_, true);
-    for (int i = 0; i < kWindowSize; ++i) {
-        overlap_[i] += synthesis_[i].real() * window_[i] / (1.5f * kFftSize);
+    // Reuse the forward transform buffer. Add oldest first, preserving
+    // the rounding order of the original overlap-add at each transition.
+    while (pending_count_) {
+        const auto& bins = pending_[(pending_next_ + depth - pending_count_) % depth];
+        std::copy(bins.begin(), bins.end(), packed_.begin());
+        AddOverlap(packed_, pending_count_ * kHop);
+        --pending_count_;
+    }
+    AddOverlap(synthesis_, 0);
+}
+
+void Beamformer::AddOverlap(Spectrum& spectrum, int offset) {
+    for (int k = 1; k < kFftSize / 2; ++k) {
+        spectrum[kFftSize - k] = std::conj(spectrum[k]);
+    }
+    Transform(spectrum, true);
+    for (int i = offset; i < kWindowSize; ++i) {
+        overlap_[i - offset] += spectrum[i].real() * window_[i] / (1.5f * kFftSize);
     }
 }
 
@@ -350,6 +455,44 @@ float Beamformer::UpdateCoherence(bool pair_usable, int lag) {
     if (clean_frames_ == kWindowFrames && balanced && ab > -0.25f * scale) {
         constexpr float limit = 16.f / 32768.f;
         next_weak = 0.5f * std::max(0.f, 1.f - (aa + bb) / (2.f * kHop * limit * limit));
+    }
+    // Uncorrelated interference on one channel is not evidence of
+    // stronger speech. Require a shared arrival even for unequal levels.
+    shared_voice_ = shared_voice_ && clean_frames_ == kWindowFrames &&
+                    !directional_ && ab > 0.2f * scale;
+    if (!shared_voice_) preference_ = 0.f;
+    if (clean_frames_ == kWindowFrames && aligned && !directional_ &&
+        ab > 0.65f * scale && quiet_bias_ != 0.f) preference_ = quiet_bias_;
+    if (noisy_primary_ && clean_frames_ == kWindowFrames && pair_usable &&
+        !directional_ && preference_ >= 0.f)
+        preference_ = 1.f;
+
+    // A correlated vowel alone doesn't imply that the upper band is
+    // usable. Check the aligned pair's first differences before allowing
+    // the denoiser to restore detail.
+    shared_detail_ = false;
+    impulse_mix_ = 0.f;
+    if (clean_frames_ == kWindowFrames && pair_usable && !directional_) {
+        if (shared_voice_) {
+            float da = 0.f, db = 0.f, cross = 0.f;
+            for (int i = 1; i < kHop; ++i) {
+                const float x = primary_[i] - primary_[i - 1];
+                const float y = Secondary(i + lag) - Secondary(i - 1 + lag);
+                da += x * x;
+                db += y * y;
+                cross += x * y;
+            }
+            shared_detail_ = cross > 0.35f * std::sqrt(da * db);
+        }
+        // A local knock may raise one channel's apparent SNR while
+        // destroying its correlation. Trust only a healthy, non-flat peer.
+        constexpr float strong = 64.f / 32768.f;
+        constexpr float live = 3.f / 32768.f;
+        if (std::max(aa, bb) > kHop * strong * strong &&
+            std::min(aa, bb) > kHop * live * live &&
+            std::max(aa, bb) > 16.f * std::min(aa, bb) && std::abs(ab) < 0.25f * scale) {
+            impulse_mix_ = aa > bb ? 1.f : -1.f;
+        }
     }
     coherent_frames_ = aligned ? std::min(8, coherent_frames_ + 1)
                                : (ab <= 0.f || !pair_usable ? 0 : std::max(0, coherent_frames_ - 1));
@@ -386,6 +529,11 @@ bool Beamformer::Process(const FloatFrame& primary, const FloatFrame& secondary,
     const float weak = pair_usable && clean_frames_ == kWindowFrames ? weak_mix_ : 0.f;
     // Do not reintroduce a rejected background through the raw sum on
     // the wake branch. Keep weak consonants for the speech denoiser.
+    const bool steer = automatic && pair_usable && clean_frames_ == kWindowFrames &&
+                       !directional_;
+    const float previous = steer ? speech_mix_ : 0.f;
+    speech_mix_ = steer ? std::clamp(preference_, previous - 0.16f, previous + 0.16f) : 0.f;
+    if (impulse_mix_ != 0.f) speech_mix_ = impulse_mix_;
     const float wake_start = was_directional ? 0.f : weak;
     const float wake_end = directional_ ? 0.f : next_weak;
     const float next_reference_mix = state.primary_ok || !state.secondary_ok ? 0.f : 1.f;
@@ -400,7 +548,13 @@ bool Beamformer::Process(const FloatFrame& primary, const FloatFrame& secondary,
         const float mv = mvdr_mix_ + (next_mvdr - mvdr_mix_) * fraction;
         beam[i] = reference[i] + ds * (fixed - reference[i]) + mv * (overlap_[i] - reference[i]);
         const float correction = fixed - beam[i];
-        if (speech) (*speech)[i] = beam[i] + (weak + fraction * (next_weak - weak)) * correction;
+        if (speech) {
+            const float mixed = beam[i] + (weak + fraction * (next_weak - weak)) * correction;
+            const float fade_in = impulse_mix_ != 0.f ? std::min(1.f, 8.f * fraction) : fraction;
+            const float mix = previous + fade_in * (speech_mix_ - previous);
+            const float selected = mix > 0.f ? aligned : primary_[i];
+            (*speech)[i] = mixed + std::abs(mix) * (selected - mixed);
+        }
         beam[i] += (wake_start + fraction * (wake_end - wake_start)) * correction;
     }
     lag_ = next_lag;

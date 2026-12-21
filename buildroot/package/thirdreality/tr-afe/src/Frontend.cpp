@@ -1,6 +1,7 @@
 #include "tr_afe/Frontend.h"
 
 #include "Beamformer.h"
+#include "SpeechDynamics.h"
 #include "tr_afe/GainControl.h"
 
 #include <modules/audio_processing/include/audio_processing.h>
@@ -17,6 +18,9 @@ constexpr int kPlaybackHoldFrames = 30;
 // At 16 kHz the WebRTC 1.3 AEC3 framer and suppression overlap each add 64 samples.
 constexpr std::size_t kAecDelaySamples = 128;
 constexpr std::size_t kSuppressionDelaySamples = 64;
+// WebRTC NS uses a 256-sample FFT with a 160-sample hop at 16 kHz.
+constexpr std::size_t kNoiseDelay = 256 - kFrameSamples;
+constexpr unsigned kCueAttackFrames = 25;  // 250 ms
 constexpr int kAecWarmupFrames = 150;
 constexpr int kNearEndHoldFrames = 20;
 constexpr int kStableEchoFrames = 30;
@@ -96,6 +100,59 @@ private:
     static constexpr std::size_t kSpan = (kTaps - 1) * kStride;
     std::array<float, kDelay + kSpan + kFrameSamples> history_{};
     std::size_t filled_ = 0;
+};
+
+// AEC3 can suppress a whole syllable after a brief near-end onset over
+// steady, low-frequency playback. Only the speech path can use this hold.
+class PlaybackSpeech {
+public:
+    void Observe(const PcmFrame& render, bool active) {
+        if (!active) {
+            *this = {};
+            return;
+        }
+        float power = 0.f, edges = 0.f;
+        for (std::size_t i = 1; i < render.size(); ++i) {
+            const float delta = render[i] - render[i - 1];
+            edges += delta * delta;
+            power += float(render[i]) * render[i];
+        }
+        // First-difference energy rises with frequency. Exclude broadband
+        // playback and level steps that can invalidate the echo estimate.
+        // Require a factor of two below the speech-detail threshold.
+        if (edges < 0.03f * power && power > 0.15f * average_ && power < 6.f * average_)
+            stable_ = std::min(stable_ + 1, kHold);
+        else
+            stable_ = hold_ = 0;
+        average_ += 0.1f * (power - average_);
+    }
+
+    bool Recover(const FloatFrame& linear, float power, float residual, float dot) {
+        if (stable_ < kHold) return false;
+        constexpr float unit = kFrameSamples / (kPcmScale * kPcmScale);
+        // Require energy and positive agreement in both AEC outputs,
+        // plus higher-frequency detail in the aligned linear residual.
+        if (power > 9.f * unit && residual > 3.24f * unit &&
+            residual > 0.003f * power && dot > 0.f) {
+            float edges = 0.f;
+            for (std::size_t i = 1; i < linear.size(); ++i) {
+                const float delta = linear[i] - linear[i - 1];
+                edges += delta * delta;
+            }
+            if (edges > 0.06f * power) hold_ = kHold;
+        }
+        if (!hold_) return false;
+        --hold_;
+        return true;
+    }
+
+    void Cancel() { hold_ = 0; }
+
+private:
+    static constexpr int kHold = 25;  // 250 ms at 10 ms per frame
+    float average_ = 0.f;
+    int stable_ = 0;
+    int hold_ = 0;
 };
 
 class HighPass {
@@ -178,6 +235,7 @@ bool Config::Valid() const noexcept {
     return (mode == SpatialMode::kMvdr || mode == SpatialMode::kDelaySum || mode == SpatialMode::kAuto) &&
            reference_gate >= 1 && reference_gate <= 32768 &&
            stream_delay_ms >= 0 && stream_delay_ms <= 500 &&
+           capture_gain_db >= 0.f && capture_gain_db <= 24.f &&
            std::abs(secondary_gain_db) <= 18.f &&
            std::abs(secondary_delay_samples) <= 8.f;
 }
@@ -187,8 +245,8 @@ public:
     explicit Impl(const Config& config)
         : config_(config),
           spatial_(config.mode),
-          primary_(1.f, std::max(0.f, -config.secondary_delay_samples)),
-          secondary_(DbToLinear(config.secondary_gain_db) * (config.invert_secondary ? -1.f : 1.f),
+          primary_(DbToLinear(-config.capture_gain_db), std::max(0.f, -config.secondary_delay_samples)),
+          secondary_(DbToLinear(config.secondary_gain_db - config.capture_gain_db) * (config.invert_secondary ? -1.f : 1.f),
                      std::max(0.f, config.secondary_delay_samples)),
           wake_gain_(config.mode == SpatialMode::kAuto ? GainControl::Target::kAutoWake
                                                        : GainControl::Target::kWake),
@@ -220,12 +278,20 @@ public:
         secondary_health_ = {};
         wake_gain_.Reset();
         speech_gain_.Reset();
+        dynamics_ = {};
+        chime_hold_ = false;
+        cue_frames_ = 0;
+        dry_mix_ = 0.f;
+        noise_history_.fill(0.f);
         dry_history_.fill({});
+        playback_speech_ = {};
         residual_echo_.Reset();
         linear_delay_.fill(0.f);
         linear_pos_ = 0;
-        linear_mix_ = 0.f;
+        speech_mix_ = linear_mix_ = 0.f;
         dry_pos_ = 0;
+        skipped_ = 0;
+        history_ = {};
         playback_hold_ = reference_hold_ = 0;
         render_frames_ = 0;
         near_hold_ = echo_frames_ = 0;
@@ -241,8 +307,16 @@ public:
         return aec_ok && noise_ok;
     }
 
-    bool Process(const PcmFrame& mic_a, const PcmFrame& mic_b, const PcmFrame& render,
-                 int noise_level, Output& output, int speech_boost_db, bool player_active) {
+    bool Process(const PcmFrame& mic_a, const PcmFrame& mic_b, const PcmFrame& loopback,
+                 int noise_level, Output& output, int speech_boost_db, bool player_active, bool cleaned_chime) {
+        // Player state can precede the DAC by hundreds of milliseconds.
+        // Preserve the real onset for speech gain, but feed the same silence
+        // to the spatial processor and AEC as for a pre-cancelled cue.
+        static constexpr PcmFrame silence{};
+        const bool isolated = cleaned_chime && player_active;
+        const auto& render = isolated ? silence : loopback;
+        const bool cue_render = isolated && std::any_of(loopback.begin(), loopback.end(),
+            [](std::int16_t x) { return std::abs(int(x)) >= 16; });
         FloatFrame primary, secondary, beam, reference;
         auto& state = output.diagnostics;
         state = {};
@@ -256,6 +330,8 @@ public:
         }
 
         UpdatePlayback(render, render_level, player_active, output);
+        playback_speech_.Observe(render, state.render_active && state.player_active &&
+                                 config_.mode == SpatialMode::kAuto && !cleaned_chime);
         FloatFrame speech;
         output.spatial_active = spatial_.Process(primary, secondary, state, beam, reference, &speech);
         if (aec_) {
@@ -268,9 +344,26 @@ public:
         for (std::size_t i = 0; i < kFrameSamples; ++i) output.reference_mic[i] = ToPcm(reference[i]);
         output.wake_gain = wake_gain_.Process(beam, output.playback_active, output.wake);
 
-        if (!SuppressNoise(speech, noise_level)) return false;
+        // Only protect speech already in progress at the start of an
+        // isolated, echo-cleaned cue. Leave music and wake processing unchanged.
+        const bool cue = cleaned_chime && player_active && !state.render_active &&
+                         config_.mode == SpatialMode::kAuto;
+        const bool late = speech_gain_.HasLateSpeech() && (cue || !output.playback_active);
+        // Once the attack guard ends, protect weak consonants only for
+        // confirmed near-end speech and outside the loud part of the cue.
+        const bool joined = cue && !cue_render && speech_gain_.HasJoinedSpeech();
+        FloatFrame before_ns;
+        if (!SuppressNoise(speech, noise_level, cue, late, joined, before_ns)) return false;
         speech_gain_.SetSpeechBoostDb(speech_boost_db);
-        output.speech_gain = speech_gain_.Process(speech, output.playback_active, output.speech);
+        // Keep the cue limit through the playback hangover. Switching
+        // back to the music limit here would cut the middle of a word.
+        if (player_active || state.render_active || !output.playback_active)
+            chime_hold_ = cleaned_chime && player_active && !state.render_active;
+        output.speech_gain = speech_gain_.Process(speech, output.playback_active, output.speech, chime_hold_, cue_render);
+        if (config_.mode == SpatialMode::kAuto && noise_level > 0)
+            dynamics_.Process(output, before_ns, chime_hold_, cue_render);
+        else
+            dynamics_ = {};
         return true;
     }
 
@@ -305,7 +398,8 @@ private:
         return Learning::Playback;
     }
 
-    bool SuppressNoise(FloatFrame& speech, int noise_level) {
+    bool SuppressNoise(FloatFrame& speech, int noise_level, bool cue, bool late, bool joined,
+                       FloatFrame& before_ns) {
         noise_level = std::clamp(noise_level, 0, 4);
         if (noise_level != noise_level_) {
             webrtc::AudioProcessing::Config cfg;
@@ -316,11 +410,88 @@ private:
             }
             noise_->ApplyConfig(cfg);
             noise_level_ = noise_level;
+            cue_frames_ = 0;
+            noise_history_.fill(0.f);
+            dry_mix_ = 0.f;
         }
         if (noise_level > 0) {
+            // Keep NS running so its overlap and noise estimate stay warm.
+            const auto clean = speech;
             const float* input[] = {speech.data()};
             float* dest[] = {speech.data()};
             if (noise_->ProcessStream(input, mono_, mono_, dest) != 0) return false;
+            // Align the post-AEC signal once for both detail recovery and gain control.
+            std::copy(noise_history_.begin(), noise_history_.end(), before_ns.begin());
+            std::copy_n(clean.begin(), kFrameSamples - kNoiseDelay, before_ns.begin() + kNoiseDelay);
+            if (!cue) {
+                cue_frames_ = 0;
+            } else if (!cue_frames_ && !speech_gain_.NeedsCueProtection(speech)) {
+                cue_frames_ = kCueAttackFrames;
+            }
+            const bool protect = cue && cue_frames_ < kCueAttackFrames;
+            if (protect) ++cue_frames_;
+            // In a quiet room (background < 3 S16 counts), WebRTC NS has no
+            // steady noise to remove and only smears unvoiced consonants.
+            // Preserve the clean signal smoothly while keeping NS warm for
+            // sudden room noise (TV/fan/music).
+            const bool quiet_preserve = config_.mode == SpatialMode::kAuto &&
+                                        spatial_.QuietRoom() && !cue && !late;
+            float target = quiet_preserve ? 1.0f : (protect ? 0.7f : 0.f);
+            const bool filtered = noise_level <= 2 && !cue && !late && spatial_.FilteredLowNoise();
+            // Spatial learning is frozen during playback. The gain
+            // controller can still distinguish joined and late speech.
+            if (filtered || spatial_.HasSharedVoice() || late || joined) {
+                // Limit deep suppression of weak, correlated speech. Compare
+                // matching samples across the WebRTC overlap delay.
+                float before = 0.f, after = 0.f;
+                float edge_in = 0.f, edge_out = 0.f;
+                float prev = noise_history_[0];
+                for (std::size_t i = 0; i < kFrameSamples; ++i) {
+                    const float aligned = before_ns[i];
+                    before += aligned * aligned;
+                    after += speech[i] * speech[i];
+                    if (i) {
+                        const float d = aligned - prev;
+                        const float e = speech[i] - speech[i - 1];
+                        edge_in += d * d;
+                        edge_out += e * e;
+                    }
+                    prev = aligned;
+                }
+                // A settled spatial filter can already remove a quiet
+                // directional background. Protect consonants in proportion
+                // to the high-frequency content of the aligned AEC output,
+                // while leaving steady low-frequency noise to the denoiser.
+                if (filtered && before > 0.f)
+                    target = std::max(target, std::clamp(edge_in / before - 0.05f, 0.f, 0.5f));
+                constexpr float weak = 32.f / kPcmScale;
+                if (before > 0.f && before < weak * weak * kFrameSamples) {
+                    if (spatial_.HasSharedVoice())
+                        target = std::max(target, std::clamp(0.6f - std::sqrt(after / before), 0.f, 0.35f));
+                    // A low vowel can dominate RMS while NS removes the
+                    // consonant above it. Check first differences separately,
+                    // excluding broadband bursts and nearly constant input.
+                    // A held gain can outlast the final syllable. Don't
+                    // mix the room noise back into the quiet cue tail.
+                    constexpr float quiet = 2.f / kPcmScale;
+                    const bool cue_speech = late || (joined && after > quiet * quiet * kFrameSamples);
+                    if ((spatial_.HasSharedDetail() || cue_speech) &&
+                        edge_in > 0.01f * before && edge_in < before) {
+                        const float floor = cue_speech ? 0.7f : 0.5f;
+                        const float detail = std::clamp(floor - std::sqrt(edge_out / edge_in), 0.f, 0.2f);
+                        target = std::max(target, detail);
+                    }
+                }
+            }
+            if (target > 0.f || dry_mix_ > 0.f) {
+                for (std::size_t i = 0; i < kFrameSamples; ++i) {
+                    const float aligned = before_ns[i];
+                    const float mix = dry_mix_ + (target - dry_mix_) * (i + 1) / kFrameSamples;
+                    speech[i] += mix * (aligned - speech[i]);
+                }
+            }
+            dry_mix_ = target;
+            std::copy_n(clean.end() - kNoiseDelay, kNoiseDelay, noise_history_.begin());
         }
         return true;
     }
@@ -346,7 +517,8 @@ private:
         auto& state = output.diagnostics;
         output.linear_wake.fill(0);
         if (!reference_hold_ || !state.primary_ok || !state.secondary_ok) {
-            linear_mix_ = 0.f;
+            playback_speech_.Cancel();
+            speech_mix_ = linear_mix_ = 0.f;
             render_frames_ = 0;
             near_hold_ = echo_frames_ = 0;
             input_power_ = residual_power_ = erle_db_ = 0.f;
@@ -374,6 +546,10 @@ private:
         // independent tap. Only use headroom already reserved by the AEC.
         const float tap_gain = quiet ? std::min(4.f, aec_scale_) : 1.f;
         const float next_mix = ready ? LinearMix(quiet) : 0.f;
+        FloatFrame aligned;
+        float power = 0.f, dot = 0.f;
+        const bool recover = ready && !quiet && state.player_active && state.render_active &&
+                             config_.mode == SpatialMode::kAuto;
         if (!ready) linear_mix_ = 0.f;
         if (linear_hold_) --linear_hold_;
         float input = 0.f, residual = 0.f, linear_power = 0.f;
@@ -390,6 +566,11 @@ private:
                 const float mix = linear_mix_ + (next_mix - linear_mix_) * (i + 1) / kFrameSamples;
                 wake[i] += mix * (delayed - wake[i]);
                 if (quiet) speech[i] = wake[i];
+                if (recover) {
+                    aligned[i] = delayed;
+                    power += delayed * delayed;
+                    dot += delayed * speech[i];
+                }
                 // Both residuals are time aligned. Share the healthy fallback
                 // mic so a steering error cannot erase a weak onset.
                 delayed = 0.5f * (sample + reference);
@@ -402,6 +583,28 @@ private:
                 const float tap = independent ? reference : sample;
                 output.linear_wake[i] = ToPcm(tap * tap_gain);
             }
+        }
+        // The nonlinear suppressor can erase speech along with loud music.
+        // Require the two AEC outputs to agree on a near-end onset. Keep
+        // the original residual for echo learning and both wake streams.
+        if (recover) {
+            constexpr float floor = 3.f / kPcmScale;
+            const bool onset = residual > kFrameSamples * floor * floor &&
+                               residual > 0.01f * power && power > residual &&
+                               dot > 0.f && dot * dot > 0.16f * power * residual;
+            // Release through weak consonants (about 330 ms time constant).
+            // Limit the contribution if nonlinear suppression takes over.
+            const float target = onset ? 0.75f : speech_mix_ * 0.97f;
+            const float mix = playback_speech_.Recover(aligned, power, residual, dot)
+                ? 1.f : std::min(target, 3.f * std::sqrt(residual / (power + 1e-12f)));
+            for (std::size_t i = 0; i < kFrameSamples; ++i) {
+                const float gain = speech_mix_ + (mix - speech_mix_) * (i + 1) / kFrameSamples;
+                speech[i] += gain * (aligned[i] - speech[i]);
+            }
+            speech_mix_ = mix;
+        } else {
+            playback_speech_.Cancel();
+            speech_mix_ = 0.f;
         }
         linear_mix_ = next_mix;
         input_power_ += 0.1f * (input - input_power_);
@@ -458,16 +661,59 @@ private:
         }
     }
 
+    bool RunAec(FloatFrame& render, const float* const* input, float* const* wet) {
+        const float* reverse[] = {render.data()};
+        float* output[] = {render.data()};
+        return aec_->ProcessReverseStream(reverse, mono_, mono_, output) == 0 &&
+               aec_->set_stream_delay_ms(config_.stream_delay_ms) == 0 &&
+               aec_->ProcessStream(input, stereo_, stereo_, wet) == 0;
+    }
+
+    // No reference is sent to AEC3 while idle. Keep its 128-sample
+    // latency on all three paths, including the independent speech mix.
+    void DelayIdle(FloatFrame& beam, FloatFrame& reference, FloatFrame& speech, Output& output) {
+        output.linear_wake.fill(0);
+        history_[1] = history_[0];
+        history_[0] = {speech, reference};
+        for (std::size_t i = 0; i < kFrameSamples; ++i) {
+            auto& dry = dry_history_[dry_pos_];
+            std::swap(beam[i], dry[0]);
+            std::swap(reference[i], dry[1]);
+            std::swap(speech[i], dry[2]);
+            dry_pos_ = (dry_pos_ + 1) % dry_history_.size();
+        }
+        // A 160-sample frame spans 2.5 AEC3 blocks. Resume on the
+        // same block phase by omitting an even number of frames.
+        skipped_ = skipped_ == 1 ? 2 : 1;
+    }
+
     bool ApplyAec(FloatFrame& beam, FloatFrame& reference, const PcmFrame& render, Output& output,
                   FloatFrame& speech) {
         const bool active = reference_hold_ > 0;
+        // A loud close arrival can precede render. Reopen AEC3 early
+        // so its input level has settled before the first reference.
+        constexpr float quiet_peak = 128.f / kPcmScale;
+        if (!active && wet_mix_ == 0.f && spatial_.QuietRoom() &&
+            !config_.continuous_reference &&
+            std::none_of(speech.begin(), speech.end(),
+                         [](float x) { return std::abs(x) >= quiet_peak; })) {
+            DelayIdle(beam, reference, speech, output);
+            return true;
+        }
         FloatFrame render_float{};
+        while (skipped_) {
+            FloatFrame discard_a, discard_b;
+            const auto& frame = history_[--skipped_];
+            const float* prior[] = {frame.speech.data(), frame.reference.data()};
+            float* discard[] = {discard_a.data(), discard_b.data()};
+            if (!RunAec(render_float, prior, discard)) return false;
+        }
+        // Also retain the last full frame before entering the idle path.
+        if (!active) history_[0] = {speech, reference};
         if (active || config_.continuous_reference) {
             for (std::size_t i = 0; i < kFrameSamples; ++i) render_float[i] = render[i] / kPcmScale;
         }
         FloatFrame wet_reference;
-        const float* rev_input[] = {render_float.data()};
-        float* rev_output[] = {render_float.data()};
         // Keep low-level loopback and capture above AEC3's internal noise
         // floor. Both microphones share a scale. Only capture needs to be
         // converted back to the original level after the AEC framing delay.
@@ -492,10 +738,9 @@ private:
         } else {
             aec_scale_ = 1.f;
         }
+        const FloatFrame dry_speech_in = speech;
         float* wet[] = {speech.data(), wet_reference.data()};
-        if (aec_->ProcessReverseStream(rev_input, mono_, mono_, rev_output) != 0 ||
-            aec_->set_stream_delay_ms(config_.stream_delay_ms) != 0 ||
-            aec_->ProcessStream(input, stereo_, stereo_, wet) != 0) return false;
+        if (!RunAec(render_float, input, wet)) return false;
 
         for (std::size_t i = 0; i < kFrameSamples; ++i) {
             if (!std::isfinite(speech[i]) || !std::isfinite(wet_reference[i])) return false;
@@ -509,12 +754,15 @@ private:
         const float next = active ? 1.f : 0.f;
         for (std::size_t i = 0; i < kFrameSamples; ++i) {
             const auto dry = dry_history_[dry_pos_];
-            dry_history_[dry_pos_] = {beam[i], reference[i]};
+            dry_history_[dry_pos_] = {beam[i], reference[i], dry_speech_in[i]};
             dry_pos_ = (dry_pos_ + 1) % dry_history_.size();
             const float t = float(i + 1) / kFrameSamples;
             const float mix = wet_mix_ + t * (next - wet_mix_);
             beam[i] = dry[0] + mix * (wake[i] - dry[0]);
             reference[i] = dry[1] + mix * (wet_reference[i] - dry[1]);
+            if (config_.mode == SpatialMode::kAuto) {
+                speech[i] = dry[2] + mix * (speech[i] - dry[2]);
+            }
         }
         if (linear_mix_ > 0.f && output.diagnostics.render_active) {
             residual_echo_.Process(render, beam);
@@ -540,18 +788,30 @@ private:
     MicHealth primary_health_, secondary_health_;
     GainControl wake_gain_;
     GainControl speech_gain_;
+    SpeechDynamics dynamics_;
+    bool chime_hold_ = false;
+    unsigned cue_frames_ = 0;
+    float dry_mix_ = 0.f;
+    std::array<float, kNoiseDelay> noise_history_{};
     webrtc::StreamConfig mono_{kSampleRate, 1};
     webrtc::StreamConfig stereo_{kSampleRate, 2};
     rtc::scoped_refptr<webrtc::AudioProcessing> aec_, noise_;
-    std::array<std::array<float, 2>, kAecDelaySamples> dry_history_{};
+    std::array<std::array<float, 3>, kAecDelaySamples> dry_history_{};
     std::size_t dry_pos_ = 0;
+    struct Capture {
+        FloatFrame speech, reference;
+    };
+    std::array<Capture, 2> history_{};
+    unsigned skipped_ = 0;
     int playback_hold_ = 0, reference_hold_ = 0;
     std::uint64_t render_frames_ = 0;
     int near_hold_ = 0, echo_frames_ = 0;
     float erle_db_ = 0.f, input_power_ = 0.f, residual_power_ = 0.f;
     int noise_level_ = -1;
     float wet_mix_ = 0.f;
+    PlaybackSpeech playback_speech_;
     ResidualEcho residual_echo_;
+    float speech_mix_ = 0.f;
     float linear_mix_ = 0.f;
     std::array<float, kSuppressionDelaySamples> linear_delay_{};
     std::size_t linear_pos_ = 0;
@@ -571,8 +831,9 @@ Frontend::~Frontend() = default;
 bool Frontend::Reset() { return impl_->Reset(); }
 
 bool Frontend::Process(const PcmFrame& primary, const PcmFrame& secondary, const PcmFrame& render,
-                       int noise_level, Output& output, int speech_boost_db, bool player_active) {
-    return impl_->Process(primary, secondary, render, noise_level, output, speech_boost_db, player_active);
+                       int noise_level, Output& output, int speech_boost_db, bool player_active, bool cleaned_chime) {
+    return impl_->Process(primary, secondary, render, noise_level, output, speech_boost_db,
+                          player_active, cleaned_chime);
 }
 
 }  // namespace tr_afe

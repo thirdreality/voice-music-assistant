@@ -23,6 +23,8 @@ struct Config {
     bool invert_secondary = false;
     bool continuous_reference = false;
     bool linear_wake = false;
+    // Common hardware gain on the microphones only, before S16 capture.
+    float capture_gain_db = 0.f;
     bool Valid() const noexcept;
 };
 
@@ -68,10 +70,13 @@ public:
 
     // Reset on a discontinuity or mute transition before passing new audio.
     bool Reset();
+    // Set cleaned_chime only for an isolated, already cancelled wake
+    // cue. Pass its original render for timing. The AEC must not
+    // subtract it again. Music and announcements use normal playback.
     // noise_level is 0 for off, 1..4 for the WebRTC suppression levels.
     bool Process(const PcmFrame& primary, const PcmFrame& secondary, const PcmFrame& render,
                  int noise_level, Output& output, int speech_boost_db = 0,
-                 bool player_active = false);
+                 bool player_active = false, bool cleaned_chime = false);
 
 private:
     class Impl;
