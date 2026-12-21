@@ -97,14 +97,14 @@ struct Speaker {
         Command(cmd);
     }
     void CheckDucked() {
-        Check(!background.gains.empty() && std::abs(background.gains.back() - .2) < .0001 &&
+        Check(!background.gains.empty() && std::abs(background.gains.back() - .1) < .0001 &&
               !sendspin_duck.empty() && sendspin_duck.back() == 1., "an active owner lost attenuation");
     }
     void FinishRamp() {
         voice.OnLoopTick();
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
         voice.OnLoopTick();
-        Check(background.gains.back() > .2 && background.gains.back() < 1 &&
+        Check(background.gains.back() > .1 && background.gains.back() < 1 &&
               sendspin_duck.back() > 0 && sendspin_duck.back() < 1, "missing fade");
         std::this_thread::sleep_for(std::chrono::milliseconds(900));
         voice.OnLoopTick();

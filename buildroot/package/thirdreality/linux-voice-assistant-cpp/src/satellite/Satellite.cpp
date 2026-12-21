@@ -86,7 +86,9 @@ int CommandPreRollMs(const audio::PcmRingBuffer& ring) {
     return (gap - 2) * block_ms;
 }
 
-constexpr double kDuckFactor = 0.2;
+// Ducking gain applied to music playback while voice/TTS/announcements are
+// active (0.10 = -20 dB so spoken responses remain clearly intelligible).
+constexpr double kDuckFactor = 0.10;
 
 constexpr int kMaxPumpsPerTick = 4;
 

@@ -702,8 +702,10 @@ class PulseSink {
     std::uint64_t Stalls() const { return stalls_.load(std::memory_order_relaxed); }
 
     void SetDuckingLevel(double level) {
-        // Preserve the prior 0.25 fully ducked gain. Q15 fits int16 PCM * gain in int32.
-        gain_q15_.store(static_cast<int>((1.0 - 0.75 * level) * 32768.0), std::memory_order_relaxed);
+        // Attenuate Sendspin music to 0.10 (-20 dB) while ducked so TTS and
+        // announcements remain clearly audible over mastered music. Q15 fits
+        // int16 PCM * gain in int32.
+        gain_q15_.store(static_cast<int>((1.0 - 0.90 * level) * 32768.0), std::memory_order_relaxed);
     }
 
     void Open(const PlayerStreamInfo& info) {
