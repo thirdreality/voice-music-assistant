@@ -34,6 +34,7 @@ constexpr float kTailNoiseRatio = 1.25f;
 constexpr int kQuietOnsetReductionMs = 40;
 
 // Buffer caps for lva-whisper-memory.patch.
+constexpr int kMinAudioCtx = 224;
 constexpr int kMaxAudioCtx = 750;
 constexpr int kMaxTextCtx  = 128;
 
@@ -522,8 +523,8 @@ bool WhisperStt::Transcribe(const VoiceActivity* external, std::atomic<bool>* ca
     p.language         = "en";
     p.translate        = false;
     // Keep timestamps to prevent greedy loops, but do not decode a short
-    // Assist command again after an early end timestamp.
-    p.single_segment   = external && clip_s <= 5.0;
+    // command again after an early end timestamp (both Wyoming and local).
+    p.single_segment   = clip_s <= 5.0;
     bool loop_stopped = false;
     if (p.single_segment && clip_s <= 3.0) {
         p.logits_filter_callback = StopSentenceLoop;
@@ -539,9 +540,11 @@ bool WhisperStt::Transcribe(const VoiceActivity* external, std::atomic<bool>* ca
     p.max_tokens       = std::clamp(static_cast<int>(clip_s * 6.0) + 8, 16, 64);
     p.temperature_inc  = 0.0f;   // Disable automatic temperature sweeps.
     // Encoder window sized to the clip (50 frames/s); the full 30 s window
-    // takes ~8 s on the A113X.
+    // takes ~8 s on the A113X. Keep a 224-frame floor so short commands
+    // retain enough trailing context to avoid misrecognitions and loops.
     const int context_margin = p.single_segment ? 48 : 64;
-    p.audio_ctx = std::min(kMaxAudioCtx, static_cast<int>(clip_s * 50.0) + context_margin);
+    p.audio_ctx = std::min(kMaxAudioCtx,
+                           std::max(kMinAudioCtx, static_cast<int>(clip_s * 50.0) + context_margin));
 
     const auto t0 = std::chrono::steady_clock::now();
     state_ = whisper_init_state(ctx_);
@@ -621,10 +624,11 @@ bool WhisperStt::Transcribe(const VoiceActivity* external, std::atomic<bool>* ca
                 input = alternate.data();
                 samples = static_cast<int>(alternate.size());
             }
-            retry.audio_ctx = samples * 50 / kSampleRate + context_margin;
+            retry.audio_ctx = std::min(
+                kMaxAudioCtx, std::max(kMinAudioCtx, samples * 50 / kSampleRate + context_margin));
             // Keep the same samples. Two extra seconds of encoder context
             // on a <=3 s clip still fit well inside kMaxAudioCtx.
-            if (loop_retry) retry.audio_ctx += 100;
+            if (loop_retry) retry.audio_ctx = std::min(kMaxAudioCtx, retry.audio_ctx + 100);
             retry.max_tokens = std::clamp(samples * 6 / kSampleRate + 8, 16, 64);
             LVA_LOGD(kTag, "command retry: %s, %d samples",
                      loop_retry ? "repeated tail" : blank ? "quiet tail" : tapered ? "wake tail" :

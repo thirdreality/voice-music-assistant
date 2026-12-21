@@ -106,8 +106,8 @@ inline std::string CollapseRepeats(const std::string& text, RepeatContext ctx) {
         // already begun. Preserve new words, numbers and corrections.
         if (ctx.at_limit && partial && repeated_clause && i > 2 * phrase && i + 1 == words.size() &&
             word_end(words.size()) == text.size() &&
-            words.back().find_first_not_of("abcdefghijklmnopqrstuvwxyz'") == std::string_view::npos &&
-            words[i % phrase].find_first_not_of("abcdefghijklmnopqrstuvwxyz'") == std::string_view::npos &&
+            words.back().find_first_not_of("abcdefghijklmnopqrstuvwxyz'-") == std::string_view::npos &&
+            words[i % phrase].find_first_not_of("abcdefghijklmnopqrstuvwxyz'-") == std::string_view::npos &&
             words[i % phrase].substr(0, words.back().size()) == words.back())
             ++i;
         if (i == words.size()) return text.substr(0, word_end(phrase) + (sentence ? 1 : 0));

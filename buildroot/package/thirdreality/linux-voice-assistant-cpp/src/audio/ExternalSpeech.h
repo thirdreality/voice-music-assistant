@@ -183,7 +183,20 @@ inline Activity Detect(std::span<const std::int16_t> pcm, std::span<const float>
         return speech;
     };
     auto speech = bounds(9.f);
-    if (!speech.confirmed) return {};
+    if (!speech.confirmed) {
+        // A tightly-trimmed single-word clip (< 400 ms) can contain no quiet
+        // margins, causing the 15th-percentile floor to measure speech itself.
+        // Confirm it only when it has clear speech-level energy and modulation
+        // (steady hum or room noise stays flat and is still rejected).
+        const float max_rms = *std::max_element(rms.begin(), rms.end());
+        if (rms.size() <= 40 && max_rms >= 1000.f && max_rms >= background * 1.5f) {
+            speech.confirmed = true;
+            speech.start = 0;
+            speech.end = pcm.size();
+        } else {
+            return {};
+        }
+    }
 
     int peak = 0;
     for (auto sample : pcm) peak = std::max(peak, std::abs(int(sample)));
@@ -250,7 +263,22 @@ inline Activity Detect(std::span<const std::int16_t> pcm, std::span<const float>
         if (edges.start + kExtra >= speech.start) speech.start = edges.start;
         if (edges.end <= speech.end + kExtra) speech.end = edges.end;
     }
-    speech.scale = std::clamp(12000.f / peak, 1.f, quiet ? 24.f : 10.f) / 32768.f;
+    // Target -18 dBFS active-frame RMS (90th percentile within detected
+    // speech) with peak protection so a brief plosive or click does not
+    // suppress the entire command into a low-SNR floor.
+    const std::size_t first_frame = speech.start / kFrame;
+    const std::size_t last_frame = std::min(rms.size(), speech.end / kFrame);
+    float target_scale = 12000.f / peak;
+    if (last_frame > first_frame) {
+        std::vector<float> active_rms(rms.begin() + first_frame, rms.begin() + last_frame);
+        const auto p90 = active_rms.begin() + (active_rms.size() * 9) / 10;
+        std::nth_element(active_rms.begin(), p90, active_rms.end());
+        if (*p90 > 16.f) {
+            constexpr float kTargetRms = 4125.f;  // -18 dBFS in int16 units
+            target_scale = std::min(kTargetRms / *p90, 28000.f / peak);
+        }
+    }
+    speech.scale = std::clamp(target_scale, 1.f, quiet ? 24.f : 16.f) / 32768.f;
     return speech;
 }
 
