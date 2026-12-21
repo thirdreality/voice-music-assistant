@@ -125,7 +125,7 @@ load-module module-filter-apply
 
 ### Load custom ALSA source
 load-module module-alsa-source device=hw:0,2 channels=2 rate=16000
-load-module module-alsa-sink device=hw:0,1 channels=2 rate=48000
+load-module module-alsa-sink device=hw:0,1 channels=2 rate=48000 channel_map=mono,mono
 
 ### Set default source
 set-default-source alsa_input.hw_0_2
