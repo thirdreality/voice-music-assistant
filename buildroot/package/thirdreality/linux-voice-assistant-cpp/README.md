@@ -462,7 +462,7 @@ and pairing data when Sendspin is disabled.
   (this speaker only). `play_media sendspin://current` resumes the group;
   `sendspin://host:port` connects to that server.
 - mpv and Sendspin take the speaker from each other. Voice turns and HA
-  announcements duck Sendspin (-12 dB).
+  announcements duck Sendspin (-20 dB).
 - Volume and mute are synced both ways with the server.
 - Tap: abort TTS, else pause / resume. Double tap: music LED on/off
   (`led_disabled` in `/data/conf/sendspin.json`, off by default).
@@ -496,7 +496,7 @@ is controlled by [startup options](#wyoming-startup-options).
 | Service | Default TCP port | Format |
 |---|---:|---|
 | Amy (SanoTTS) | 10201 | English text to 22,050 Hz mono S16LE, including streaming input |
-| Whisper (tiny.en) | 10301 | 16,000 Hz mono S16LE to English text, up to 13 seconds per request |
+| Whisper (tiny.en) | 10301 | 16,000 Hz mono S16LE to English text, up to 30 seconds per request |
 
 Amy ships with the firmware. Whisper appears after the model is installed.
 The speaker can download it before HA connects. See
