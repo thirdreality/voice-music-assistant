@@ -3,6 +3,15 @@
 # set -x
 SOUND_CONF="/data/conf/sound.json"
 LOCK_FILE="/tmp/sound_config.lock"
+SOUND_DIR="/usr/share/thirdreality/sounds"
+
+# Short audible confirmation for a physical button press. Runs in the
+# background so the button handler never waits for audio, and is skipped if
+# the sound file or paplay is missing.
+button_feedback() {
+    [ -f "$SOUND_DIR/$1" ] && command -v paplay > /dev/null 2>&1 || return 0
+    ( paplay "$SOUND_DIR/$1" > /dev/null 2>&1 & )
+}
 
 do_volume_change() {
     action="$1"
@@ -38,6 +47,10 @@ do_volume_change() {
 
     flock -u 200
     exec 200>&-
+
+    # Tone at the new volume. Only the physical buttons call this function:
+    # set_volume (app / voice / ducking) stays silent.
+    button_feedback "button_volume_$action.wav"
 
     dbus-send --system --type=signal /com/3r/EventBus com._3reality.EventBus.LedShow boolean:false array:string:'/usr/share/thirdreality/animation/volume-changed.animation'
 }
@@ -147,7 +160,7 @@ case $1 in
     "Voldown") do_volume_change "down" ;;
     "SetVolume") set_volume "$2" ;;
     "SetMicMute") set_mic_mute "$2" ;;
-    "Home") echo "home was pressed";;
+    "Home") echo "home was pressed"; button_feedback "button_home.wav" ;;
     "longpressTap") change_wifi ;;
     "Mute") mic_mute ;;
     "longpressHome") factory_reset ;;
