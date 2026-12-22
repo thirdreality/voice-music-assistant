@@ -82,8 +82,9 @@ Event Protocol::Read() {
 void Protocol::Send(const void* bytes, std::size_t size) {
     auto* p = static_cast<const char*>(bytes);
     while (size) {
-        // A client that stops reading must not stall the shared engine.
-        auto n = send(fd_, p, size, MSG_NOSIGNAL | MSG_DONTWAIT);
+        // Rely on the socket's SO_SNDTIMEO instead of MSG_DONTWAIT so a
+        // transiently full Wi-Fi TX buffer does not abort streaming TTS/STT.
+        auto n = send(fd_, p, size, MSG_NOSIGNAL);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) throw std::runtime_error("write failed");
         p += n;

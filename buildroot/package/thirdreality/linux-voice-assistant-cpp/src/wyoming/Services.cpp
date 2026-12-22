@@ -47,16 +47,17 @@ void Recognize(Protocol& wire, const Event& request, Engines& engines, std::atom
     CheckFormat(start.data);
     std::vector<std::int16_t> pcm;
     for (int count = 0; !cancel; ++count) {
-        if (count >= 2048) throw std::invalid_argument("too many chunks");
+        if (count >= 4096) throw std::invalid_argument("too many chunks");
         auto chunk = wire.Read();
         if (chunk.type == "audio-stop") break;
-        if (chunk.type != "audio-chunk" || chunk.payload.empty() || chunk.payload.size() % 2)
+        if (chunk.type != "audio-chunk" || chunk.payload.size() % 2)
             throw std::invalid_argument("invalid audio chunk");
         CheckFormat(chunk.data);
+        if (chunk.payload.empty()) continue;
         const auto offset = pcm.size();
         const auto size = offset + chunk.payload.size() / 2;
         if (size > audio::WhisperStt::kMaxExternalSamples)
-            throw std::invalid_argument("utterance exceeds 13 seconds");
+            throw std::invalid_argument("utterance exceeds 30 seconds");
         pcm.resize(size);
         std::memcpy(pcm.data() + offset, chunk.payload.data(), chunk.payload.size());
     }

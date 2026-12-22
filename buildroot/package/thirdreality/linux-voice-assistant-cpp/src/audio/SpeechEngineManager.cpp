@@ -52,7 +52,21 @@ bool SpeechEngineManager::Run(Priority priority, std::atomic<bool>* cancel,
     auto result = job.result.get_future();
     {
         std::lock_guard lock(mutex_);
-        if (stop_ || (remote && (!enabled_ || listening_ || jobs_.size() >= 2))) return false;
+        if (stop_ || (remote && (!enabled_ || listening_))) return false;
+        if (priority == Priority::Stt && jobs_.size() >= 2) {
+            // A fresh user utterance should not fail with unavailable just
+            // because queued remote TTS jobs are still waiting.
+            for (auto it = jobs_.begin(); it != jobs_.end();) {
+                if (it->priority == Priority::Tts) {
+                    if (it->cancel) *it->cancel = true;
+                    it->result.set_value(false);
+                    it = jobs_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        if (remote && jobs_.size() >= 2) return false;
         if (!remote) {
             if (external_) *external_ = true;
             if (paused_tts_) *paused_tts_ = true;

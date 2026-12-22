@@ -44,7 +44,9 @@ class WhisperStt final : public ISpeechToText {
     void AcceptWaveform(const std::int16_t* pcm, std::size_t n) override;
     void InputFinished() override;
     // Already segmented by Assist. Never apply local cue or endpoint detection.
-    static constexpr std::size_t kMaxExternalSamples = 13 * 16000;
+    // Cover Home Assistant's 25 s VAD window plus pre-roll; Transcribe() still
+    // bounds the encoder window to kMaxClip (~13.7 s) after trimming silence.
+    static constexpr std::size_t kMaxExternalSamples = 30 * 16000;
     bool DecodeExternal(const std::vector<std::int16_t>& pcm, std::atomic<bool>& cancelled,
                         bool playing, std::string& result,
                         std::span<const std::int16_t> raw = {});

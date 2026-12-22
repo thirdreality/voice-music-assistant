@@ -202,9 +202,10 @@ void Server::Loop() {
                 close(fd);
                 continue;
             }
-            timeval timeout{15, 0};
-            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+            timeval recv_timeout{15, 0};
+            timeval send_timeout{3, 0};
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &recv_timeout, sizeof(recv_timeout));
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout));
             auto it = std::find_if(clients.begin(), clients.end(), [](auto& c) { return c.fd < 0; });
             if (it == clients.end()) {
                 Protocol(fd).Error("busy", "Too many connections");
@@ -217,7 +218,7 @@ void Server::Loop() {
             c.service = ep->service;
             c.done = false;
             c.cancelled = false;
-            c.deadline = Clock::now() + std::chrono::seconds(c.service == Service::Stt ? 45 : 180);
+            c.deadline = Clock::now() + std::chrono::seconds(c.service == Service::Stt ? 60 : 180);
             try {
                 c.thread = std::thread([this, &c, ep, speed = state.speed] {
                     pthread_setname_np(pthread_self(), "wyoming-client");
